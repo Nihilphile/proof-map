@@ -1,5 +1,7 @@
 import elkModule, { type ElkEdgeSection, type ElkExtendedEdge, type ElkNode } from 'elkjs';
 import {
+  type AttemptReadiness,
+  type EpistemicStatus,
   type NodeId,
   type NodeKind,
   type ViewerEdge,
@@ -64,13 +66,30 @@ interface NodeSizeSpec {
   readonly charsPerLine: number;
 }
 
-const NODE_SIZE_SPEC: Readonly<Record<NodeKind, NodeSizeSpec>> = {
-  goal: { width: 300, minHeight: 112, maxHeight: 184, charsPerLine: 34 },
-  lemma: { width: 288, minHeight: 106, maxHeight: 176, charsPerLine: 33 },
-  fact: { width: 280, minHeight: 100, maxHeight: 168, charsPerLine: 32 },
-  experiment: { width: 268, minHeight: 100, maxHeight: 164, charsPerLine: 30 },
-  attempt: { width: 248, minHeight: 94, maxHeight: 156, charsPerLine: 27 },
+interface EdgeLayoutPolicy {
+  readonly reverseForElk: boolean;
+  readonly directionPriority: string;
+  readonly shortnessPriority: string;
+}
+
+const EDGE_LAYOUT_POLICY: Readonly<Record<ViewerEdgeKind, EdgeLayoutPolicy>> = {
+  attempts: { reverseForElk: true, directionPriority: '10', shortnessPriority: '10' },
+  needs: { reverseForElk: false, directionPriority: '10', shortnessPriority: '8' },
+  specializes: { reverseForElk: true, directionPriority: '8', shortnessPriority: '6' },
+  equiv: { reverseForElk: false, directionPriority: '1', shortnessPriority: '6' },
+  'uses-fact': { reverseForElk: false, directionPriority: '3', shortnessPriority: '3' },
+  'informed-by': { reverseForElk: false, directionPriority: '1', shortnessPriority: '2' },
 };
+
+const NODE_SIZE_SPEC: Readonly<Record<NodeKind, NodeSizeSpec>> = {
+  goal: { width: 312, minHeight: 88, maxHeight: 184, charsPerLine: 34 },
+  lemma: { width: 288, minHeight: 80, maxHeight: 172, charsPerLine: 32 },
+  fact: { width: 276, minHeight: 76, maxHeight: 164, charsPerLine: 30 },
+  experiment: { width: 268, minHeight: 76, maxHeight: 160, charsPerLine: 29 },
+  attempt: { width: 244, minHeight: 68, maxHeight: 144, charsPerLine: 26 },
+};
+
+const CJK_FULLWIDTH_RE = /[\u2E80-\u9FFF\uF900-\uFAFF\uFF00-\uFFEF]/;
 
 const CANVAS_PADDING = 36;
 const ISOLATED_GROUP_GAP = 48;
@@ -86,21 +105,51 @@ function compareStrings(a: string, b: string): number {
   return 0;
 }
 
+function isCardClosedStatus(status: EpistemicStatus): boolean {
+  return (
+    status === 'proved' ||
+    status === 'refuted' ||
+    status === 'abandoned' ||
+    status === 'superseded'
+  );
+}
+
+export function shouldShowReadinessOnCard(node: {
+  readonly readiness?: AttemptReadiness;
+  readonly effectiveStatus: EpistemicStatus;
+}): boolean {
+  if (node.readiness === undefined) {
+    return false;
+  }
+  return !(node.readiness === 'closed' && isCardClosedStatus(node.effectiveStatus));
+}
+
 function estimateStatementVisualLength(statement: string): number {
-  const withoutMacroBackslashes = statement.replace(/\\[A-Za-z]+/g, 'XX');
-  return withoutMacroBackslashes.replace(/\s+/g, ' ').trim().length;
+  const normalized = statement
+    .replace(/\\[A-Za-z]+/g, 'XX')
+    .replace(/\s+/g, ' ')
+    .trim();
+  let visualLength = 0;
+  for (const ch of normalized) {
+    visualLength += CJK_FULLWIDTH_RE.test(ch) ? 1.85 : 1.0;
+  }
+  return visualLength;
 }
 
 function computeNodeCardSize(node: ViewerNode): CardDimensions {
   const spec = NODE_SIZE_SPEC[node.kind];
   const visualLen = estimateStatementVisualLength(node.statement);
   const estimatedLines = Math.max(1, Math.min(4, Math.ceil(visualLen / spec.charsPerLine)));
-  const chromeHeight = 62;
-  const textHeight = estimatedLines * 19;
-  const extraFooter =
-    (node.outcome !== undefined && node.outcome.trim().length > 0 ? 18 : 0) +
-    (node.blockingNeeds.length > 0 ? 16 : 0);
-  const rawHeight = chromeHeight + textHeight + extraFooter;
+  const chromeHeight = node.kind === 'attempt' ? 46 : 52;
+  const lineHeight = node.kind === 'goal' ? 20 : 19;
+  const textHeight = estimatedLines * lineHeight;
+  const showReadiness = shouldShowReadinessOnCard(node);
+  const hasBlockingNeeds = node.blockingNeeds.length > 0;
+  const footerHeight =
+    showReadiness || hasBlockingNeeds
+      ? 24 + (showReadiness && hasBlockingNeeds ? 14 : 0)
+      : 0;
+  const rawHeight = chromeHeight + textHeight + footerHeight;
   const height = Math.max(spec.minHeight, Math.min(spec.maxHeight, rawHeight));
   return { width: spec.width, height };
 }
@@ -282,7 +331,7 @@ export async function layoutViewerGraph(args: {
   readonly graph: ViewerGraph;
   readonly direction?: LayoutDirection;
 }): Promise<LayoutResult> {
-  const direction: LayoutDirection = args.direction ?? 'DOWN';
+  const direction: LayoutDirection = args.direction ?? 'RIGHT';
   const sortedNodes = [...args.graph.nodes].sort((a, b) => compareNodeId(a.id, b.id));
 
   if (sortedNodes.length === 0) {
@@ -322,14 +371,25 @@ export async function layoutViewerGraph(args: {
 
   if (connectedNodes.length > 0) {
     const elk = new elkModule.default();
-    const elkEdgeToViewerEdge = new Map<string, ViewerEdge>();
+    const elkEdgeToMapping = new Map<
+      string,
+      { readonly viewerEdge: ViewerEdge; readonly reversedForElk: boolean }
+    >();
     const elkEdges: ElkExtendedEdge[] = validEdges.map((edge, idx) => {
       const elkEdgeId = `elk-edge-${idx}`;
-      elkEdgeToViewerEdge.set(elkEdgeId, edge);
+      const policy = EDGE_LAYOUT_POLICY[edge.kind];
+      elkEdgeToMapping.set(elkEdgeId, {
+        viewerEdge: edge,
+        reversedForElk: policy.reverseForElk,
+      });
       return {
         id: elkEdgeId,
-        sources: [edge.source],
-        targets: [edge.target],
+        sources: [policy.reverseForElk ? edge.target : edge.source],
+        targets: [policy.reverseForElk ? edge.source : edge.target],
+        layoutOptions: {
+          'elk.layered.priority.direction': policy.directionPriority,
+          'elk.layered.priority.shortness': policy.shortnessPriority,
+        },
       };
     });
 
@@ -350,12 +410,14 @@ export async function layoutViewerGraph(args: {
         'elk.edgeRouting': 'ORTHOGONAL',
         'elk.randomSeed': '23',
         'elk.layered.cycleBreaking.strategy': 'GREEDY',
+        'elk.layered.layering.strategy': 'NETWORK_SIMPLEX',
+        'elk.layered.thoroughness': '24',
         'elk.layered.crossingMinimization.strategy': 'LAYER_SWEEP',
         'elk.layered.nodePlacement.strategy': 'BRANDES_KOEPF',
-        'elk.spacing.nodeNode': '42',
-        'elk.layered.spacing.nodeNodeBetweenLayers': '68',
-        'elk.spacing.edgeNode': '24',
-        'elk.spacing.edgeEdge': '18',
+        'elk.spacing.nodeNode': '28',
+        'elk.layered.spacing.nodeNodeBetweenLayers': '88',
+        'elk.spacing.edgeNode': '20',
+        'elk.spacing.edgeEdge': '14',
         'elk.padding': `[top=${CANVAS_PADDING},left=${CANVAS_PADDING},bottom=${CANVAS_PADDING},right=${CANVAS_PADDING}]`,
       },
       children: elkChildren,
@@ -393,13 +455,15 @@ export async function layoutViewerGraph(args: {
 
     const routedEdges = laidOut.edges ?? [];
     for (const elkEdge of routedEdges) {
-      const viewerEdge = elkEdgeToViewerEdge.get(elkEdge.id);
-      if (viewerEdge === undefined) continue;
+      const mapping = elkEdgeToMapping.get(elkEdge.id);
+      if (mapping === undefined) continue;
+      const { viewerEdge, reversedForElk } = mapping;
       const sourceLayout = layoutNodesById.get(viewerEdge.source);
       const targetLayout = layoutNodesById.get(viewerEdge.target);
       if (sourceLayout === undefined || targetLayout === undefined) continue;
 
-      const extracted = extractPointsFromSections(elkEdge.sections);
+      const rawExtracted = extractPointsFromSections(elkEdge.sections);
+      const extracted = reversedForElk ? [...rawExtracted].reverse() : rawExtracted;
       const points = extracted.length >= 2 ? extracted : computeFallbackPoints(sourceLayout, targetLayout);
       const labelPoint = computePolylineMidpoint(points);
 

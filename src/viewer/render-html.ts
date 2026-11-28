@@ -22,7 +22,14 @@ import {
   compareNodeId,
 } from '../domain/types.js';
 import { VIEWER_CLIENT_JS, VIEWER_CSS } from './client-assets.js';
-import { type LayoutDirection, type LayoutEdge, type LayoutPoint, layoutViewerGraph } from './layout.js';
+import {
+  type LayoutDirection,
+  type LayoutEdge,
+  type LayoutNode,
+  type LayoutPoint,
+  layoutViewerGraph,
+  shouldShowReadinessOnCard,
+} from './layout.js';
 import { escapeHtml, loadInlinedKatexCss, renderInlineMath, renderMathMarkdown } from './math-markdown.js';
 
 const MAX_INLINE_IMAGE_BYTES = 512 * 1024;
@@ -397,8 +404,445 @@ async function buildEmbeddedNode(args: {
   };
 }
 
-function pointsToSvgPath(points: readonly LayoutPoint[]): string {
-  return points.map((pt, idx) => `${idx === 0 ? 'M' : 'L'}${pt.x} ${pt.y}`).join(' ');
+type PortSide = 'left' | 'right' | 'top' | 'bottom';
+
+interface EdgePortAssignment {
+  readonly outSide: PortSide;
+  readonly inSide: PortSide;
+  readonly sameAxisBand: boolean;
+}
+
+function roundSvgCoord(value: number): number {
+  return Number.isFinite(value) ? Math.round(value * 100) / 100 : 0;
+}
+
+function determinePortSides(
+  sourceNode: LayoutNode,
+  targetNode: LayoutNode,
+  direction: LayoutDirection,
+): EdgePortAssignment {
+  const scx = sourceNode.x + sourceNode.width / 2;
+  const scy = sourceNode.y + sourceNode.height / 2;
+  const tcx = targetNode.x + targetNode.width / 2;
+  const tcy = targetNode.y + targetNode.height / 2;
+
+  if (direction === 'RIGHT') {
+    if (targetNode.x >= sourceNode.x + sourceNode.width - 4) {
+      return { outSide: 'right', inSide: 'left', sameAxisBand: false };
+    }
+    if (sourceNode.x >= targetNode.x + targetNode.width - 4) {
+      return { outSide: 'left', inSide: 'right', sameAxisBand: false };
+    }
+    if (targetNode.y >= sourceNode.y + sourceNode.height - 4) {
+      return { outSide: 'bottom', inSide: 'top', sameAxisBand: true };
+    }
+    if (sourceNode.y >= targetNode.y + targetNode.height - 4) {
+      return { outSide: 'top', inSide: 'bottom', sameAxisBand: true };
+    }
+    return tcx >= scx
+      ? { outSide: 'right', inSide: 'left', sameAxisBand: false }
+      : { outSide: 'left', inSide: 'right', sameAxisBand: false };
+  }
+
+  if (targetNode.y >= sourceNode.y + sourceNode.height - 4) {
+    return { outSide: 'bottom', inSide: 'top', sameAxisBand: false };
+  }
+  if (sourceNode.y >= targetNode.y + targetNode.height - 4) {
+    return { outSide: 'top', inSide: 'bottom', sameAxisBand: false };
+  }
+  if (targetNode.x >= sourceNode.x + sourceNode.width - 4) {
+    return { outSide: 'right', inSide: 'left', sameAxisBand: true };
+  }
+  if (sourceNode.x >= targetNode.x + targetNode.width - 4) {
+    return { outSide: 'left', inSide: 'right', sameAxisBand: true };
+  }
+  return tcy >= scy
+    ? { outSide: 'bottom', inSide: 'top', sameAxisBand: false }
+    : { outSide: 'top', inSide: 'bottom', sameAxisBand: false };
+}
+
+function computePortAnchor(node: LayoutNode, side: PortSide, rawOffset: number): LayoutPoint {
+  const isVerticalSide = side === 'left' || side === 'right';
+  const sideLen = isVerticalSide ? node.height : node.width;
+  const maxOffset = sideLen * 0.28;
+  const clamped = Math.max(-maxOffset, Math.min(maxOffset, rawOffset));
+  switch (side) {
+    case 'left':
+      return { x: roundSvgCoord(node.x), y: roundSvgCoord(node.y + node.height / 2 + clamped) };
+    case 'right':
+      return {
+        x: roundSvgCoord(node.x + node.width),
+        y: roundSvgCoord(node.y + node.height / 2 + clamped),
+      };
+    case 'top':
+      return { x: roundSvgCoord(node.x + node.width / 2 + clamped), y: roundSvgCoord(node.y) };
+    case 'bottom':
+      return {
+        x: roundSvgCoord(node.x + node.width / 2 + clamped),
+        y: roundSvgCoord(node.y + node.height),
+      };
+    default: {
+      const _exhaustive: never = side;
+      return _exhaustive;
+    }
+  }
+}
+
+function perpendicularDistanceToSegment(point: LayoutPoint, start: LayoutPoint, end: LayoutPoint): number {
+  const dx = end.x - start.x;
+  const dy = end.y - start.y;
+  const segLen = Math.hypot(dx, dy);
+  if (segLen < 1e-6) {
+    return Math.hypot(point.x - start.x, point.y - start.y);
+  }
+  return Math.abs(dy * point.x - dx * point.y + end.x * start.y - end.y * start.x) / segLen;
+}
+
+function computePolylineMidpointPoint(points: readonly LayoutPoint[]): LayoutPoint {
+  const first = points[0];
+  if (first === undefined) return { x: 0, y: 0 };
+  if (points.length === 1) return first;
+
+  const segLengths: number[] = [];
+  let total = 0;
+  for (let i = 0; i < points.length - 1; i += 1) {
+    const a = points[i];
+    const b = points[i + 1];
+    if (a === undefined || b === undefined) continue;
+    const len = Math.hypot(b.x - a.x, b.y - a.y);
+    segLengths.push(len);
+    total += len;
+  }
+  if (total <= 0) return first;
+
+  const target = total / 2;
+  let acc = 0;
+  for (let i = 0; i < segLengths.length; i += 1) {
+    const len = segLengths[i] ?? 0;
+    const a = points[i];
+    const b = points[i + 1];
+    if (a === undefined || b === undefined) continue;
+    if (acc + len >= target && len > 0) {
+      const ratio = (target - acc) / len;
+      return {
+        x: roundSvgCoord(a.x + (b.x - a.x) * ratio),
+        y: roundSvgCoord(a.y + (b.y - a.y) * ratio),
+      };
+    }
+    acc += len;
+  }
+  return points[points.length - 1] ?? first;
+}
+
+function simplifyWaypoints(rawPoints: readonly LayoutPoint[]): readonly LayoutPoint[] {
+  const deduped: LayoutPoint[] = [];
+  for (const pt of rawPoints) {
+    const prev = deduped[deduped.length - 1];
+    if (prev !== undefined && Math.hypot(pt.x - prev.x, pt.y - prev.y) < 0.5) {
+      continue;
+    }
+    deduped.push({ x: roundSvgCoord(pt.x), y: roundSvgCoord(pt.y) });
+  }
+  const first = deduped[0];
+  const last = deduped[deduped.length - 1];
+  if (first === undefined || last === undefined || deduped.length <= 2) return deduped;
+
+  const clean: LayoutPoint[] = [first];
+  for (let i = 1; i < deduped.length - 1; i += 1) {
+    const prev = clean[clean.length - 1];
+    const curr = deduped[i];
+    const next = deduped[i + 1];
+    if (prev === undefined || curr === undefined || next === undefined) continue;
+    const v1x = curr.x - prev.x;
+    const v1y = curr.y - prev.y;
+    const v2x = next.x - curr.x;
+    const v2y = next.y - curr.y;
+    const cross = Math.abs(v1x * v2y - v1y * v2x);
+    const dot = v1x * v2x + v1y * v2y;
+    const denom = Math.hypot(v1x, v1y) * Math.hypot(v2x, v2y);
+    if (denom > 0 && cross / denom < 0.01 && dot > 0) {
+      continue;
+    }
+    clean.push(curr);
+  }
+  clean.push(last);
+  return clean;
+}
+
+function shouldUseRoundedElkPath(args: {
+  readonly elkPoints: readonly LayoutPoint[];
+  readonly start: LayoutPoint;
+  readonly end: LayoutPoint;
+  readonly assignment: EdgePortAssignment;
+  readonly direction: LayoutDirection;
+}): boolean {
+  const { elkPoints, start, end, assignment, direction } = args;
+  if (elkPoints.length < 3) return false;
+
+  const interior = elkPoints.slice(1, -1);
+  let maxPerpDist = 0;
+  for (const pt of interior) {
+    const dist = perpendicularDistanceToSegment(pt, start, end);
+    if (dist > maxPerpDist) maxPerpDist = dist;
+  }
+  if (maxPerpDist <= 24) return false;
+
+  const minX = Math.min(start.x, end.x) - 18;
+  const maxX = Math.max(start.x, end.x) + 18;
+  const minY = Math.min(start.y, end.y) - 18;
+  const maxY = Math.max(start.y, end.y) + 18;
+  const detoursOutside = interior.some(
+    (pt) => pt.x < minX || pt.x > maxX || pt.y < minY || pt.y > maxY,
+  );
+
+  const primaryGap = direction === 'RIGHT' ? Math.abs(end.x - start.x) : Math.abs(end.y - start.y);
+  const skipsLayer = !assignment.sameAxisBand && primaryGap > (direction === 'RIGHT' ? 220 : 150);
+
+  return elkPoints.length >= 5 || detoursOutside || skipsLayer;
+}
+
+function buildRoundedWaypointPath(args: {
+  readonly start: LayoutPoint;
+  readonly end: LayoutPoint;
+  readonly elkPoints: readonly LayoutPoint[];
+  readonly outSide: PortSide;
+  readonly inSide: PortSide;
+}): { readonly d: string; readonly labelPoint: LayoutPoint } | undefined {
+  const { start, end, elkPoints, outSide, inSide } = args;
+  const elkStart = elkPoints[0];
+  const elkEnd = elkPoints[elkPoints.length - 1];
+  if (elkStart === undefined || elkEnd === undefined) return undefined;
+
+  const interior = elkPoints.slice(1, -1).map((pt) => ({ x: pt.x, y: pt.y }));
+  const first = interior[0];
+  if (first === undefined) return undefined;
+
+  const second = interior[1];
+  if (outSide === 'left' || outSide === 'right') {
+    if (Math.abs(first.y - elkStart.y) < 1 && (second === undefined || Math.abs(second.x - first.x) < 1)) {
+      interior[0] = { x: first.x, y: start.y };
+    }
+  } else if (Math.abs(first.x - elkStart.x) < 1 && (second === undefined || Math.abs(second.y - first.y) < 1)) {
+    interior[0] = { x: start.x, y: first.y };
+  }
+
+  const lastIdx = interior.length - 1;
+  const last = interior[lastIdx];
+  const prev = interior[lastIdx - 1];
+  if (last !== undefined) {
+    if (inSide === 'left' || inSide === 'right') {
+      if (Math.abs(last.y - elkEnd.y) < 1 && (prev === undefined || Math.abs(prev.x - last.x) < 1)) {
+        interior[lastIdx] = { x: last.x, y: end.y };
+      }
+    } else if (Math.abs(last.x - elkEnd.x) < 1 && (prev === undefined || Math.abs(prev.y - last.y) < 1)) {
+      interior[lastIdx] = { x: end.x, y: last.y };
+    }
+  }
+
+  const pts = simplifyWaypoints([start, ...interior, end]);
+  const firstPt = pts[0];
+  const endPt = pts[pts.length - 1];
+  if (firstPt === undefined || endPt === undefined || pts.length < 3) return undefined;
+
+  const commands: string[] = [`M ${firstPt.x} ${firstPt.y}`];
+  const sampledForLabel: LayoutPoint[] = [firstPt];
+
+  for (let i = 1; i < pts.length - 1; i += 1) {
+    const pPrev = pts[i - 1];
+    const pCurr = pts[i];
+    const pNext = pts[i + 1];
+    if (pPrev === undefined || pCurr === undefined || pNext === undefined) continue;
+    const len1 = Math.hypot(pCurr.x - pPrev.x, pCurr.y - pPrev.y);
+    const len2 = Math.hypot(pNext.x - pCurr.x, pNext.y - pCurr.y);
+    const radius = Math.min(20, len1 * 0.45, len2 * 0.45);
+    if (radius < 1) {
+      commands.push(`L ${pCurr.x} ${pCurr.y}`);
+      sampledForLabel.push(pCurr);
+      continue;
+    }
+    const ax = roundSvgCoord(pCurr.x - ((pCurr.x - pPrev.x) / len1) * radius);
+    const ay = roundSvgCoord(pCurr.y - ((pCurr.y - pPrev.y) / len1) * radius);
+    const bx = roundSvgCoord(pCurr.x + ((pNext.x - pCurr.x) / len2) * radius);
+    const by = roundSvgCoord(pCurr.y + ((pNext.y - pCurr.y) / len2) * radius);
+    commands.push(`L ${ax} ${ay} Q ${pCurr.x} ${pCurr.y} ${bx} ${by}`);
+    sampledForLabel.push(
+      { x: ax, y: ay },
+      {
+        x: roundSvgCoord(0.25 * ax + 0.5 * pCurr.x + 0.25 * bx),
+        y: roundSvgCoord(0.25 * ay + 0.5 * pCurr.y + 0.25 * by),
+      },
+      { x: bx, y: by },
+    );
+  }
+
+  commands.push(`L ${endPt.x} ${endPt.y}`);
+  sampledForLabel.push(endPt);
+
+  return {
+    d: commands.join(' '),
+    labelPoint: computePolylineMidpointPoint(sampledForLabel),
+  };
+}
+
+export function buildSmoothEdgePath(args: {
+  readonly edge: LayoutEdge;
+  readonly sourceNode: LayoutNode;
+  readonly targetNode: LayoutNode;
+  readonly direction: LayoutDirection;
+  readonly portOffsetOut: number;
+  readonly portOffsetIn: number;
+}): { readonly d: string; readonly labelPoint: LayoutPoint } {
+  const { edge, sourceNode, targetNode, direction, portOffsetOut, portOffsetIn } = args;
+  const assignment = determinePortSides(sourceNode, targetNode, direction);
+  const start = computePortAnchor(sourceNode, assignment.outSide, portOffsetOut);
+  const end = computePortAnchor(targetNode, assignment.inSide, portOffsetIn);
+
+  if (
+    shouldUseRoundedElkPath({
+      elkPoints: edge.points,
+      start,
+      end,
+      assignment,
+      direction,
+    })
+  ) {
+    const rounded = buildRoundedWaypointPath({
+      start,
+      end,
+      elkPoints: edge.points,
+      outSide: assignment.outSide,
+      inSide: assignment.inSide,
+    });
+    if (rounded !== undefined) {
+      return rounded;
+    }
+  }
+
+  const horizontalPorts =
+    (assignment.outSide === 'left' || assignment.outSide === 'right') &&
+    (assignment.inSide === 'left' || assignment.inSide === 'right');
+
+  let cx1: number;
+  let cy1: number;
+  let cx2: number;
+  let cy2: number;
+
+  if (horizontalPorts) {
+    const dx = Math.abs(end.x - start.x);
+    const handle = Math.max(44, Math.min(180, dx * 0.48));
+    const dirOut = assignment.outSide === 'right' ? 1 : -1;
+    const dirIn = assignment.inSide === 'left' ? -1 : 1;
+    const bow =
+      assignment.sameAxisBand && Math.abs(end.y - start.y) < 24
+        ? Math.max(22, Math.min(48, dx * 0.25))
+        : 0;
+    cx1 = roundSvgCoord(start.x + dirOut * handle);
+    cy1 = roundSvgCoord(start.y - bow);
+    cx2 = roundSvgCoord(end.x + dirIn * handle);
+    cy2 = roundSvgCoord(end.y - bow);
+  } else {
+    const dy = Math.abs(end.y - start.y);
+    const handle = Math.max(44, Math.min(180, dy * 0.48));
+    const dirOut = assignment.outSide === 'bottom' ? 1 : -1;
+    const dirIn = assignment.inSide === 'top' ? -1 : 1;
+    const bow =
+      assignment.sameAxisBand && Math.abs(end.x - start.x) < 24
+        ? Math.max(22, Math.min(48, dy * 0.25))
+        : 0;
+    cx1 = roundSvgCoord(start.x + bow);
+    cy1 = roundSvgCoord(start.y + dirOut * handle);
+    cx2 = roundSvgCoord(end.x + bow);
+    cy2 = roundSvgCoord(end.y + dirIn * handle);
+  }
+
+  const labelPoint: LayoutPoint = {
+    x: roundSvgCoord(0.125 * start.x + 0.375 * cx1 + 0.375 * cx2 + 0.125 * end.x),
+    y: roundSvgCoord(0.125 * start.y + 0.375 * cy1 + 0.375 * cy2 + 0.125 * end.y),
+  };
+
+  return {
+    d: `M ${start.x} ${start.y} C ${cx1} ${cy1}, ${cx2} ${cy2}, ${end.x} ${end.y}`,
+    labelPoint,
+  };
+}
+
+interface PortAttachment {
+  readonly edgeId: string;
+  readonly isOut: boolean;
+  readonly peerCoord: number;
+}
+
+function computeEdgePortOffsets(args: {
+  readonly edges: readonly LayoutEdge[];
+  readonly layoutNodeById: ReadonlyMap<NodeId, LayoutNode>;
+  readonly direction: LayoutDirection;
+}): {
+  readonly outByEdgeId: ReadonlyMap<string, number>;
+  readonly inByEdgeId: ReadonlyMap<string, number>;
+} {
+  const buckets = new Map<string, { readonly node: LayoutNode; readonly side: PortSide; readonly items: PortAttachment[] }>();
+
+  const pushAttachment = (node: LayoutNode, side: PortSide, item: PortAttachment): void => {
+    const key = `${node.id}:${side}`;
+    const existing = buckets.get(key);
+    if (existing !== undefined) {
+      existing.items.push(item);
+    } else {
+      buckets.set(key, { node, side, items: [item] });
+    }
+  };
+
+  for (const edge of args.edges) {
+    const sourceNode = args.layoutNodeById.get(edge.source);
+    const targetNode = args.layoutNodeById.get(edge.target);
+    if (sourceNode === undefined || targetNode === undefined) continue;
+    const { outSide, inSide } = determinePortSides(sourceNode, targetNode, args.direction);
+    const targetPeerCoord =
+      outSide === 'left' || outSide === 'right'
+        ? targetNode.y + targetNode.height / 2
+        : targetNode.x + targetNode.width / 2;
+    const sourcePeerCoord =
+      inSide === 'left' || inSide === 'right'
+        ? sourceNode.y + sourceNode.height / 2
+        : sourceNode.x + sourceNode.width / 2;
+
+    pushAttachment(sourceNode, outSide, { edgeId: edge.id, isOut: true, peerCoord: targetPeerCoord });
+    pushAttachment(targetNode, inSide, { edgeId: edge.id, isOut: false, peerCoord: sourcePeerCoord });
+  }
+
+  const outByEdgeId = new Map<string, number>();
+  const inByEdgeId = new Map<string, number>();
+
+  for (const bucket of buckets.values()) {
+    const count = bucket.items.length;
+    if (count <= 1) {
+      const only = bucket.items[0];
+      if (only !== undefined) {
+        (only.isOut ? outByEdgeId : inByEdgeId).set(only.edgeId, 0);
+      }
+      continue;
+    }
+
+    bucket.items.sort((a, b) => {
+      if (a.peerCoord !== b.peerCoord) return a.peerCoord - b.peerCoord;
+      if (a.edgeId < b.edgeId) return -1;
+      if (a.edgeId > b.edgeId) return 1;
+      return 0;
+    });
+
+    const sideLen =
+      bucket.side === 'left' || bucket.side === 'right' ? bucket.node.height : bucket.node.width;
+    const maxSpan = sideLen * 0.56;
+    const step = Math.min(18, maxSpan / (count - 1));
+    for (let i = 0; i < count; i += 1) {
+      const item = bucket.items[i];
+      if (item === undefined) continue;
+      const offset = roundSvgCoord((i - (count - 1) / 2) * step);
+      (item.isOut ? outByEdgeId : inByEdgeId).set(item.edgeId, offset);
+    }
+  }
+
+  return { outByEdgeId, inByEdgeId };
 }
 
 function resolveEdgeLabel(edge: ViewerEdge): string | undefined {
@@ -424,17 +868,33 @@ function renderSvgMarkers(): string {
   }).join('');
 }
 
-function renderSvgEdge(layoutEdge: LayoutEdge, edge: ViewerEdge): string {
-  const pathD = pointsToSvgPath(layoutEdge.points);
+function renderSvgEdge(args: {
+  readonly layoutEdge: LayoutEdge;
+  readonly edge: ViewerEdge;
+  readonly sourceNode: LayoutNode;
+  readonly targetNode: LayoutNode;
+  readonly direction: LayoutDirection;
+  readonly portOffsetOut: number;
+  readonly portOffsetIn: number;
+}): string {
+  const { layoutEdge, edge, sourceNode, targetNode, direction, portOffsetOut, portOffsetIn } = args;
+  const smooth = buildSmoothEdgePath({
+    edge: layoutEdge,
+    sourceNode,
+    targetNode,
+    direction,
+    portOffsetOut,
+    portOffsetIn,
+  });
   const exactAttr = edge.exact !== undefined ? ` data-exact="${String(edge.exact)}"` : '';
   const verifiedAttr = edge.verified !== undefined ? ` data-verified="${String(edge.verified)}"` : '';
   const startMarker = edge.kind === 'equiv' ? ` marker-start="url(#arrow-equiv)"` : '';
   const label = resolveEdgeLabel(edge);
   const labelSvg =
     label !== undefined
-      ? `<text class="edge-label" x="${layoutEdge.labelPoint.x}" y="${layoutEdge.labelPoint.y}">${escapeHtml(label)}</text>`
+      ? `<text class="edge-label" x="${smooth.labelPoint.x}" y="${smooth.labelPoint.y}">${escapeHtml(label)}</text>`
       : '';
-  return `<g class="edge" data-edge-id="${escapeHtml(edge.id)}" data-edge-kind="${edge.kind}" data-source="${escapeHtml(edge.source)}" data-target="${escapeHtml(edge.target)}"${exactAttr}${verifiedAttr}><path class="edge-path" d="${pathD}" marker-end="url(#arrow-${edge.kind})"${startMarker}/>${labelSvg}</g>`;
+  return `<g class="edge edge-${edge.kind}" data-edge-id="${escapeHtml(edge.id)}" data-edge-kind="${edge.kind}" data-source="${escapeHtml(edge.source)}" data-target="${escapeHtml(edge.target)}"${exactAttr}${verifiedAttr}><path class="edge-path" d="${smooth.d}" marker-end="url(#arrow-${edge.kind})"${startMarker}/>${labelSvg}</g>`;
 }
 
 function renderNodeCard(node: EmbeddedNode, isConflicted: boolean): string {
@@ -444,7 +904,7 @@ function renderNodeCard(node: EmbeddedNode, isConflicted: boolean): string {
       ? ` title="direct: ${escapeHtml(node.directStatus)} -> effective: ${escapeHtml(node.effectiveStatus)}"`
       : '';
   const footParts: string[] = [];
-  if (node.readiness !== undefined) {
+  if (node.readiness !== undefined && shouldShowReadinessOnCard(node)) {
     footParts.push(`<span class="readiness-pill">${escapeHtml(node.readiness)}</span>`);
   }
   if (node.blockingNeeds.length > 0) {
@@ -456,7 +916,7 @@ function renderNodeCard(node: EmbeddedNode, isConflicted: boolean): string {
   const footHtml = footParts.length > 0 ? `<div class="node-foot">${footParts.join('')}</div>` : '';
 
   return [
-    `<article class="node-card kind-${node.kind} status-${node.effectiveStatus}${conflictClass}" data-node-id="${escapeHtml(node.id)}" data-kind="${node.kind}" data-status="${node.effectiveStatus}" data-direct-status="${node.directStatus}" tabindex="0" style="left:${node.x}px;top:${node.y}px;width:${node.width}px;min-height:${node.height}px">`,
+    `<article class="node-card kind-${node.kind} node-kind-${node.kind} status-${node.effectiveStatus} node-status-${node.effectiveStatus}${conflictClass}" data-node-id="${escapeHtml(node.id)}" data-kind="${node.kind}" data-status="${node.effectiveStatus}" data-direct-status="${node.directStatus}" tabindex="0" style="left:${node.x}px;top:${node.y}px;width:${node.width}px;min-height:${node.height}px">`,
     `<div class="node-head"><span class="node-id">${escapeHtml(node.id)}</span><span class="kind-badge">${node.kind}</span><span class="status-pill status-${node.effectiveStatus}"${statusTitle}>${node.effectiveStatus}</span></div>`,
     `<div class="node-statement">${node.statementHtml}</div>`,
     footHtml,
@@ -524,10 +984,30 @@ export async function renderOfflineViewerHtml(args: RenderOfflineViewerOptions):
       ? `<g class="isolated-group"><rect x="${layout.isolatedGroup.x}" y="${layout.isolatedGroup.y}" width="${layout.isolatedGroup.width}" height="${layout.isolatedGroup.height}"/><text x="${layout.isolatedGroup.x + 14}" y="${layout.isolatedGroup.y + 24}">${escapeHtml(layout.isolatedGroup.label)}</text></g>`
       : '';
 
+  const layoutNodeById = new Map<NodeId, LayoutNode>(layout.nodes.map((ln) => [ln.id, ln]));
+  const portOffsets = computeEdgePortOffsets({
+    edges: layout.edges,
+    layoutNodeById,
+    direction: layout.direction,
+  });
+
   const edgesSvg = layout.edges
     .map((le) => {
       const edge = edgeById.get(le.id);
-      return edge !== undefined ? renderSvgEdge(le, edge) : '';
+      const sourceNode = layoutNodeById.get(le.source);
+      const targetNode = layoutNodeById.get(le.target);
+      if (edge === undefined || sourceNode === undefined || targetNode === undefined) {
+        return '';
+      }
+      return renderSvgEdge({
+        layoutEdge: le,
+        edge,
+        sourceNode,
+        targetNode,
+        direction: layout.direction,
+        portOffsetOut: portOffsets.outByEdgeId.get(le.id) ?? 0,
+        portOffsetIn: portOffsets.inByEdgeId.get(le.id) ?? 0,
+      });
     })
     .join('');
 

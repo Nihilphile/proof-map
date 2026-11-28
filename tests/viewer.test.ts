@@ -454,3 +454,247 @@ test('writeOfflineViewerHtml writes .proof-map/generated/index.html atomically w
   const entries = await fs.readdir(path.dirname(expectedPath));
   assert.deepEqual(entries, ['index.html']);
 });
+
+function makeWalkerDeltaGraph(): ViewerGraph {
+  const g1 = parseGoalId('G1');
+  const a1 = parseAttemptId('A1');
+  const l1 = parseLemmaId('L1');
+  const l2 = parseLemmaId('L2');
+  const l3 = parseLemmaId('L3');
+  const l4 = parseLemmaId('L4');
+  const l5 = parseLemmaId('L5');
+  const l6 = parseLemmaId('L6');
+  const e1 = parseExperimentId('E1');
+  const emptyFiles = { curated: [], untracked: [], hiddenCount: 0 } as const;
+
+  const mkLemma = (id: ReturnType<typeof parseLemmaId>, statement: string, refuted = false): ViewerNode => ({
+    id,
+    kind: 'lemma',
+    statement,
+    directStatus: refuted ? 'refuted' : 'proved',
+    effectiveStatus: refuted ? 'refuted' : 'proved',
+    outcome: refuted ? 'Counterexample at $i=53^\\circ$.' : 'Verified analytically.',
+    origin: { kind: 'direct' },
+    blockingNeeds: [],
+    bodyMarkdown: '',
+    sections: [],
+    files: emptyFiles,
+    workspaceRelDir: `.proof-map/nodes/${id}`,
+  });
+
+  const nodes: ViewerNode[] = [
+    {
+      id: g1,
+      kind: 'goal',
+      statement: 'Walker-Delta 星座在任意地面纬度满足连续一重覆盖充要条件。',
+      directStatus: 'active',
+      effectiveStatus: 'proved',
+      origin: { kind: 'attempt-proved', attemptId: a1 },
+      blockingNeeds: [],
+      bodyMarkdown: '',
+      sections: [],
+      files: emptyFiles,
+      workspaceRelDir: '.proof-map/nodes/G1',
+    },
+    {
+      id: a1,
+      kind: 'attempt',
+      statement: '通过轨道面相位差与覆带包络分解归约到五个引理。',
+      directStatus: 'proved',
+      effectiveStatus: 'proved',
+      outcome: 'All 5 sub-lemmas proved.',
+      readiness: 'closed',
+      origin: { kind: 'direct' },
+      blockingNeeds: [],
+      bodyMarkdown: '',
+      sections: [],
+      files: emptyFiles,
+      workspaceRelDir: '.proof-map/nodes/A1',
+    },
+    mkLemma(l1, 'Orbital plane spacing $\\Delta\\Omega = 2\\pi / P$.'),
+    mkLemma(l2, 'Inter-plane phasing $\\Delta f = 2\\pi F / T$.'),
+    mkLemma(l3, 'Coverage swath half-angle bound $\\psi(\\phi)$.'),
+    mkLemma(l4, 'Ascending-descending seam continuity lemma.'),
+    mkLemma(l5, 'Worst-case latitude minimax reduction.'),
+    mkLemma(l6, 'Naive circular-cap overlap conjecture.', true),
+    {
+      id: e1,
+      kind: 'experiment',
+      statement: 'Monte Carlo visibility sweep across $P, T, F$.',
+      directStatus: 'proved',
+      effectiveStatus: 'proved',
+      outcome: 'Zero coverage gaps in tested grid.',
+      origin: { kind: 'direct' },
+      blockingNeeds: [],
+      bodyMarkdown: '',
+      sections: [],
+      files: emptyFiles,
+      workspaceRelDir: '.proof-map/nodes/E1',
+    },
+  ];
+
+  const edges: ViewerEdge[] = [
+    { id: 'wd-attempts', kind: 'attempts', source: a1, target: g1 },
+    { id: 'wd-needs-1', kind: 'needs', source: a1, target: l1 },
+    { id: 'wd-needs-2', kind: 'needs', source: a1, target: l2 },
+    { id: 'wd-needs-3', kind: 'needs', source: a1, target: l3 },
+    { id: 'wd-needs-4', kind: 'needs', source: a1, target: l4 },
+    { id: 'wd-needs-5', kind: 'needs', source: a1, target: l5 },
+    { id: 'wd-informed-e1', kind: 'informed-by', source: a1, target: e1 },
+    { id: 'wd-informed-l6', kind: 'informed-by', source: l1, target: l6 },
+  ];
+
+  return {
+    workspaceName: 'walker-delta',
+    rootGoal: g1,
+    generatedAt: '2026-11-28T00:00:00.000Z',
+    nodes,
+    edges,
+    conflicts: [],
+  };
+}
+
+test('layoutViewerGraph orients G1 -> A1 -> L1..L5 hierarchically in default RIGHT and explicit DOWN layouts', async () => {
+  const graph = makeWalkerDeltaGraph();
+
+  const rightLayout = await layoutViewerGraph({ graph });
+  assert.equal(rightLayout.direction, 'RIGHT');
+  const rightById = new Map(rightLayout.nodes.map((n) => [n.id, n]));
+  const g1Right = rightById.get(parseGoalId('G1'));
+  const a1Right = rightById.get(parseAttemptId('A1'));
+  assert.ok(g1Right !== undefined && a1Right !== undefined);
+  assert.ok(
+    g1Right.x < a1Right.x,
+    `expected G1.x (${g1Right.x}) < A1.x (${a1Right.x}) in RIGHT layout`,
+  );
+  for (const id of ['L1', 'L2', 'L3', 'L4', 'L5']) {
+    const lemma = rightById.get(parseLemmaId(id));
+    assert.ok(lemma !== undefined);
+    assert.ok(
+      a1Right.x < lemma.x,
+      `expected A1.x (${a1Right.x}) < ${id}.x (${lemma.x}) in RIGHT layout`,
+    );
+  }
+
+  const downLayout = await layoutViewerGraph({ graph, direction: 'DOWN' });
+  assert.equal(downLayout.direction, 'DOWN');
+  const downById = new Map(downLayout.nodes.map((n) => [n.id, n]));
+  const g1Down = downById.get(parseGoalId('G1'));
+  const a1Down = downById.get(parseAttemptId('A1'));
+  assert.ok(g1Down !== undefined && a1Down !== undefined);
+  assert.ok(
+    g1Down.y < a1Down.y,
+    `expected G1.y (${g1Down.y}) < A1.y (${a1Down.y}) in DOWN layout`,
+  );
+  for (const id of ['L1', 'L2', 'L3', 'L4', 'L5']) {
+    const lemma = downById.get(parseLemmaId(id));
+    assert.ok(lemma !== undefined);
+    assert.ok(
+      a1Down.y < lemma.y,
+      `expected A1.y (${a1Down.y}) < ${id}.y (${lemma.y}) in DOWN layout`,
+    );
+  }
+});
+
+test('renderOfflineViewerHtml emits smooth Bezier paths, hides CLOSED pill on terminal attempts, and keeps live readiness', async () => {
+  const walkerHtml = await renderOfflineViewerHtml({ graph: makeWalkerDeltaGraph() });
+
+  const pathMatches = [...walkerHtml.matchAll(/<path class="edge-path" d="([^"]+)"/g)];
+  assert.equal(pathMatches.length, 8);
+  for (const match of pathMatches) {
+    const d = match[1] ?? '';
+    assert.match(d, /^M \S+ \S+ .*[CQ] /, `expected smooth Bezier or rounded path, got: ${d}`);
+  }
+  assert.doesNotMatch(walkerHtml, /<polyline\b/);
+
+  const a1CardMatch = /<article[^>]*data-node-id="A1"[\s\S]*?<\/article>/.exec(walkerHtml);
+  assert.ok(a1CardMatch !== null, 'A1 card must be rendered');
+  assert.doesNotMatch(a1CardMatch[0], /class="readiness-pill"/, 'terminal attempt card must omit CLOSED readiness pill');
+
+  const walkerDataMatch = /<script id="proof-map-data" type="application\/json">([\s\S]*?)<\/script>/.exec(walkerHtml);
+  assert.ok(walkerDataMatch?.[1] !== undefined);
+  assert.match(walkerDataMatch[1], /"readiness":"closed"/, 'drawer payload still keeps readiness value');
+
+  const walkerClientMatch = /<script>([\s\S]*?)<\/script>\s*<\/body>/.exec(walkerHtml);
+  assert.ok(walkerClientMatch?.[1] !== undefined);
+  assert.doesNotThrow(() => new vm.Script(walkerClientMatch[1] ?? ''));
+
+  const richHtml = await renderOfflineViewerHtml({ graph: makeRichViewerGraph() });
+  const richPaths = [...richHtml.matchAll(/<path class="edge-path" d="([^"]+)"/g)];
+  assert.equal(richPaths.length, 6);
+  for (const match of richPaths) {
+    const d = match[1] ?? '';
+    assert.match(d, /^M \S+ \S+ .*[CQ] /, `expected smooth curve in rich graph, got: ${d}`);
+  }
+  const expectedEdgeKinds: readonly ViewerEdgeKind[] = [
+    'attempts',
+    'needs',
+    'specializes',
+    'equiv',
+    'informed-by',
+    'uses-fact',
+  ];
+  for (const kind of expectedEdgeKinds) {
+    assert.ok(richHtml.includes(`data-edge-kind="${kind}"`), `missing data-edge-kind="${kind}"`);
+    assert.ok(richHtml.includes(`edge-${kind}`), `missing class edge-${kind}`);
+  }
+  const liveAttemptCard = /<article[^>]*data-node-id="A1"[\s\S]*?<\/article>/.exec(richHtml);
+  assert.ok(liveAttemptCard !== null);
+  assert.match(liveAttemptCard[0], /<span class="readiness-pill">waiting<\/span>/);
+
+  const richClientMatch = /<script>([\s\S]*?)<\/script>\s*<\/body>/.exec(richHtml);
+  assert.ok(richClientMatch?.[1] !== undefined);
+  assert.doesNotThrow(() => new vm.Script(richClientMatch[1] ?? ''));
+});
+
+test('layoutViewerGraph scales card height larger for 40-char CJK statement than 40-char ASCII statement', async () => {
+  const ascii40 = 'A'.repeat(40);
+  const cjk40 = '覆'.repeat(40);
+  const emptyFiles = { curated: [], untracked: [], hiddenCount: 0 } as const;
+
+  const lAscii = parseLemmaId('L1');
+  const lCjk = parseLemmaId('L2');
+  const graph: ViewerGraph = {
+    workspaceName: 'cjk-sizing',
+    generatedAt: '2026-11-28T00:00:00.000Z',
+    nodes: [
+      {
+        id: lAscii,
+        kind: 'lemma',
+        statement: ascii40,
+        directStatus: 'open',
+        effectiveStatus: 'open',
+        origin: { kind: 'direct' },
+        blockingNeeds: [],
+        bodyMarkdown: '',
+        sections: [],
+        files: emptyFiles,
+        workspaceRelDir: '.proof-map/nodes/L1',
+      },
+      {
+        id: lCjk,
+        kind: 'lemma',
+        statement: cjk40,
+        directStatus: 'open',
+        effectiveStatus: 'open',
+        origin: { kind: 'direct' },
+        blockingNeeds: [],
+        bodyMarkdown: '',
+        sections: [],
+        files: emptyFiles,
+        workspaceRelDir: '.proof-map/nodes/L2',
+      },
+    ],
+    edges: [],
+    conflicts: [],
+  };
+
+  const layout = await layoutViewerGraph({ graph });
+  const asciiNode = layout.nodes.find((n) => n.id === lAscii);
+  const cjkNode = layout.nodes.find((n) => n.id === lCjk);
+  assert.ok(asciiNode !== undefined && cjkNode !== undefined);
+  assert.ok(
+    cjkNode.height > asciiNode.height,
+    `expected 40-char CJK height (${cjkNode.height}) > 40-char ASCII height (${asciiNode.height})`,
+  );
+});

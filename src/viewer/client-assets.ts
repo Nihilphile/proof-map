@@ -72,7 +72,7 @@ html, body { margin: 0; height: 100%; background: var(--bg); color: var(--text);
 .isolated-group text { fill: var(--text-muted); font-size: 12px; font-weight: 600; }
 .isolated-group.is-filtered-out { display: none; }
 .edge { transition: opacity 0.16s ease; }
-.edge-path { fill: none; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+.edge path, .edge-path { fill: none; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
 .edge-label { font-size: 10px; font-weight: 600; text-anchor: middle; dominant-baseline: central; paint-order: stroke; stroke: var(--bg-canvas); stroke-width: 4px; fill: var(--text-muted); }
 .edge[data-edge-kind="attempts"] .edge-path { stroke: var(--edge-attempts); stroke-width: 2.2; }
 .edge[data-edge-kind="needs"] .edge-path { stroke: var(--edge-needs); stroke-width: 2; }
@@ -82,17 +82,23 @@ html, body { margin: 0; height: 100%; background: var(--bg); color: var(--text);
 .edge[data-edge-kind="equiv"][data-verified="true"] .edge-path { stroke-dasharray: none; stroke-width: 2.4; }
 .edge[data-edge-kind="informed-by"] .edge-path { stroke: var(--edge-informed-by); stroke-dasharray: 2 5; stroke-width: 1.8; }
 .edge[data-edge-kind="uses-fact"] .edge-path { stroke: var(--edge-uses-fact); stroke-dasharray: 8 3 2 3; stroke-width: 1.9; }
+.edge-informed-by, .edge-uses-fact { opacity: 0.65; }
+.edge.is-focused { opacity: 1; }
 .edge.is-focused .edge-path { stroke-width: 3; }
 .edge.is-dimmed, .edge.is-filtered-out { opacity: 0.12; }
 .node-card { position: absolute; display: flex; flex-direction: column; gap: 6px; padding: 10px 12px; background: var(--surface); border: 1.5px solid var(--border); border-left-width: 4px; border-radius: 10px; box-shadow: var(--shadow); cursor: pointer; transition: opacity 0.16s ease, border-color 0.16s ease, box-shadow 0.16s ease; user-select: text; }
 .node-card:hover { border-color: var(--accent); }
-.node-card.kind-goal { border-left-color: #3b82f6; }
-.node-card.kind-lemma { border-left-color: #8b5cf6; }
-.node-card.kind-attempt { border-left-color: #f59e0b; }
-.node-card.kind-experiment { border-left-color: #06b6d4; }
-.node-card.kind-fact { border-left-color: #10b981; }
+.node-card.kind-goal, .node-card.node-kind-goal { border-top: 2px solid #3b82f6; border-left-color: #3b82f6; box-shadow: 0 10px 28px rgba(37, 99, 235, 0.22), var(--shadow); }
+:root[data-theme="light"] .node-card.kind-goal, :root[data-theme="light"] .node-card.node-kind-goal { box-shadow: 0 8px 22px rgba(37, 99, 235, 0.14), var(--shadow); }
+.node-card.kind-goal .node-statement, .node-card.node-kind-goal .node-statement { font-weight: 500; font-size: 13px; }
+.node-card.kind-lemma, .node-card.node-kind-lemma { border-left-color: #8b5cf6; }
+.node-card.kind-attempt, .node-card.node-kind-attempt { border-left-color: #f59e0b; padding: 8px 10px; gap: 5px; border-radius: 14px; background: var(--surface-2); }
+.node-card.kind-experiment, .node-card.node-kind-experiment { border-left-color: #06b6d4; border-style: dashed; border-left-style: solid; }
+.node-card.kind-fact, .node-card.node-kind-fact { border-left-color: #10b981; border-style: dashed; border-left-style: solid; }
+.node-card.node-status-refuted, .node-card.node-status-abandoned { opacity: 0.78; }
+.node-card.node-status-refuted:hover, .node-card.node-status-abandoned:hover { opacity: 1; }
 .node-card.has-conflict { border-color: #ef4444; box-shadow: 0 0 0 2px rgba(239, 68, 68, 0.35), var(--shadow); }
-.node-card.is-selected { border-color: var(--accent); box-shadow: 0 0 0 3px rgba(96, 165, 250, 0.45), var(--shadow); z-index: 5; }
+.node-card.is-selected { opacity: 1; border-color: var(--accent); box-shadow: 0 0 0 3px rgba(96, 165, 250, 0.45), var(--shadow); z-index: 5; }
 .node-card.is-focused { opacity: 1; z-index: 3; }
 .node-card.is-dimmed { opacity: 0.18; }
 .node-card.is-filtered-out { opacity: 0.08; pointer-events: none; }
@@ -101,20 +107,20 @@ html, body { margin: 0; height: 100%; background: var(--bg); color: var(--text);
 .kind-badge, .status-pill, .readiness-pill { font-size: 10px; font-weight: 600; padding: 1px 6px; border-radius: 999px; text-transform: uppercase; letter-spacing: 0.03em; }
 .kind-badge { background: var(--surface-2); color: var(--text-muted); border: 1px solid var(--border); }
 .status-pill { margin-left: auto; }
-.status-open { background: rgba(148, 163, 184, 0.2); color: #cbd5e1; }
-.status-active { background: rgba(59, 130, 246, 0.22); color: #93c5fd; }
-.status-conditional { background: rgba(245, 158, 11, 0.22); color: #fcd34d; }
-.status-superseded { background: rgba(168, 85, 247, 0.2); color: #d8b4fe; }
-.status-proved { background: rgba(16, 185, 129, 0.22); color: #6ee7b7; }
-.status-refuted { background: rgba(239, 68, 68, 0.22); color: #fca5a5; }
-.status-abandoned { background: rgba(100, 116, 139, 0.24); color: #94a3b8; }
-:root[data-theme="light"] .status-open { color: #334155; }
-:root[data-theme="light"] .status-active { color: #1d4ed8; }
-:root[data-theme="light"] .status-conditional { color: #b45309; }
-:root[data-theme="light"] .status-superseded { color: #7e22ce; }
-:root[data-theme="light"] .status-proved { color: #047857; }
-:root[data-theme="light"] .status-refuted { color: #b91c1c; }
-:root[data-theme="light"] .status-abandoned { color: #475569; }
+.status-pill.status-open { background: rgba(148, 163, 184, 0.2); color: #cbd5e1; }
+.status-pill.status-active { background: rgba(59, 130, 246, 0.22); color: #93c5fd; }
+.status-pill.status-conditional { background: rgba(245, 158, 11, 0.22); color: #fcd34d; }
+.status-pill.status-superseded { background: rgba(168, 85, 247, 0.2); color: #d8b4fe; }
+.status-pill.status-proved { background: rgba(16, 185, 129, 0.22); color: #6ee7b7; }
+.status-pill.status-refuted { background: rgba(239, 68, 68, 0.22); color: #fca5a5; }
+.status-pill.status-abandoned { background: rgba(100, 116, 139, 0.24); color: #94a3b8; }
+:root[data-theme="light"] .status-pill.status-open { color: #334155; }
+:root[data-theme="light"] .status-pill.status-active { color: #1d4ed8; }
+:root[data-theme="light"] .status-pill.status-conditional { color: #b45309; }
+:root[data-theme="light"] .status-pill.status-superseded { color: #7e22ce; }
+:root[data-theme="light"] .status-pill.status-proved { color: #047857; }
+:root[data-theme="light"] .status-pill.status-refuted { color: #b91c1c; }
+:root[data-theme="light"] .status-pill.status-abandoned { color: #475569; }
 .readiness-pill { background: var(--surface-2); color: var(--text-muted); border: 1px solid var(--border); }
 .node-statement { font-size: 12.5px; line-height: 1.42; overflow: hidden; display: -webkit-box; -webkit-line-clamp: 4; -webkit-box-orient: vertical; }
 .node-foot { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; font-size: 11px; color: var(--text-muted); margin-top: auto; }
