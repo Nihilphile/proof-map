@@ -66,7 +66,7 @@ function makeRichViewerGraph(options?: {
       bodyMarkdown: '## Plan {#plan}\n\nWe target $$\\sum_{i=1}^n x_i^2 \\ge \\gamma.$$',
       sections: [{ slug: parseSectionSlug('plan'), heading: 'Plan', level: 2, body: 'We target $$\\sum_{i=1}^n x_i^2 \\ge \\gamma.$$' }],
       files: emptyFiles,
-      workspaceRelDir: 'nodes/G1',
+      workspaceRelDir: '.proof-map/nodes/G1',
     },
     {
       id: l1,
@@ -79,7 +79,7 @@ function makeRichViewerGraph(options?: {
       bodyMarkdown: 'Uses spectral decomposition.',
       sections: [],
       files: emptyFiles,
-      workspaceRelDir: 'nodes/L1',
+      workspaceRelDir: '.proof-map/nodes/L1',
     },
     {
       id: l2,
@@ -93,7 +93,7 @@ function makeRichViewerGraph(options?: {
       bodyMarkdown: '',
       sections: [],
       files: emptyFiles,
-      workspaceRelDir: 'nodes/L2',
+      workspaceRelDir: '.proof-map/nodes/L2',
     },
     {
       id: a1,
@@ -107,7 +107,7 @@ function makeRichViewerGraph(options?: {
       bodyMarkdown: 'Waiting on $L_1$.',
       sections: [],
       files: emptyFiles,
-      workspaceRelDir: 'nodes/A1',
+      workspaceRelDir: '.proof-map/nodes/A1',
     },
     {
       id: e1,
@@ -133,7 +133,7 @@ function makeRichViewerGraph(options?: {
         untracked: [{ path: parseRelWorkspacePath('notes.txt'), sizeBytes: 42, lineCount: 2 }],
         hiddenCount: 1,
       },
-      workspaceRelDir: 'nodes/E1',
+      workspaceRelDir: '.proof-map/nodes/E1',
     },
     {
       id: f1,
@@ -147,7 +147,7 @@ function makeRichViewerGraph(options?: {
       bodyMarkdown: '## Bounds {#bounds}\n\nStandard spectral gap bound.',
       sections: [{ slug: secBounds, heading: 'Bounds', level: 2, body: 'Standard spectral gap bound.' }],
       files: emptyFiles,
-      workspaceRelDir: 'nodes/F1',
+      workspaceRelDir: '.proof-map/nodes/F1',
     },
     {
       id: lIso,
@@ -160,7 +160,7 @@ function makeRichViewerGraph(options?: {
       bodyMarkdown: '',
       sections: [],
       files: emptyFiles,
-      workspaceRelDir: 'nodes/L9',
+      workspaceRelDir: '.proof-map/nodes/L9',
     },
   ];
 
@@ -279,7 +279,7 @@ test('renderInlineMath and renderMathMarkdown render KaTeX, protect code, and es
 
 test('renderOfflineViewerHtml produces self-contained offline HTML with all 6 edge kinds and safe JSON', async (t) => {
   const rootDir = await makeTempDir(t);
-  const plotPath = path.join(rootDir, 'nodes', 'E1', 'plot.png');
+  const plotPath = path.join(rootDir, '.proof-map', 'nodes', 'E1', 'plot.png');
   await fs.mkdir(path.dirname(plotPath), { recursive: true });
   await fs.writeFile(plotPath, Buffer.from(ONE_PIXEL_PNG_BASE64, 'base64'));
 

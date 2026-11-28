@@ -288,7 +288,7 @@ test('4. contracted equiv circular proof is rejected atomically with reduces-to-
     bridge: { kind: 'open' },
   });
 
-  const dirsBefore = (await fs.readdir(path.join(rootDir, 'nodes'))).sort(compareNodeId);
+  const dirsBefore = (await fs.readdir(path.join(rootDir, '.proof-map', 'nodes'))).sort(compareNodeId);
   assert.deepEqual(dirsBefore, ['G1', 'Q1']);
 
   let caught: unknown;
@@ -312,7 +312,7 @@ test('4. contracted equiv circular proof is rejected atomically with reduces-to-
     'expected reduces-to-cycle invariant error across equiv class',
   );
 
-  const dirsAfter = (await fs.readdir(path.join(rootDir, 'nodes'))).sort(compareNodeId);
+  const dirsAfter = (await fs.readdir(path.join(rootDir, '.proof-map', 'nodes'))).sort(compareNodeId);
   assert.deepEqual(dirsAfter, ['G1', 'Q1'], 'failed tryAttempt must leave zero stray node directories');
 
   await createNode({ store, kind: 'lemma', preferredId: 'L1', statement: 'Intermediate lemma.' });
@@ -342,7 +342,7 @@ test('4. contracted equiv circular proof is rejected atomically with reduces-to-
     true,
     'expected multi-hop reduces-to-cycle across contracted equiv class',
   );
-  const dirsAfterMulti = (await fs.readdir(path.join(rootDir, 'nodes'))).sort(compareNodeId);
+  const dirsAfterMulti = (await fs.readdir(path.join(rootDir, '.proof-map', 'nodes'))).sort(compareNodeId);
   assert.deepEqual(dirsAfterMulti, ['A2', 'G1', 'L1', 'Q1']);
 });
 
@@ -799,7 +799,7 @@ test('8. editNode, removeNode reference guard, mutateEdge, mutateEvidence, disk 
     targetId: 'F1#key',
   });
   await removeNode({ store, id: 'F1' });
-  await assert.rejects(() => fs.stat(path.join(rootDir, 'nodes', 'F1')));
+  await assert.rejects(() => fs.stat(path.join(rootDir, '.proof-map', 'nodes', 'F1')));
 
   const addedEv = await mutateEvidence({
     store,
@@ -823,8 +823,8 @@ test('8. editNode, removeNode reference guard, mutateEdge, mutateEvidence, disk 
     true,
   );
 
-  await fs.mkdir(path.join(rootDir, 'nodes', 'G1', 'scripts'), { recursive: true });
-  await fs.writeFile(path.join(rootDir, 'nodes', 'G1', 'scripts', 'check.py'), 'print("ok")\n', 'utf8');
+  await fs.mkdir(path.join(rootDir, '.proof-map', 'nodes', 'G1', 'scripts'), { recursive: true });
+  await fs.writeFile(path.join(rootDir, '.proof-map', 'nodes', 'G1', 'scripts', 'check.py'), 'print("ok")\n', 'utf8');
 
   const removedEv = await mutateEvidence({
     store,
@@ -835,7 +835,7 @@ test('8. editNode, removeNode reference guard, mutateEdge, mutateEvidence, disk 
   assert.equal(removedEv.changed, true);
   assert.equal(removedEv.evidence.length, 0);
 
-  const q1MdPath = path.join(rootDir, 'nodes', 'Q1', 'node.md');
+  const q1MdPath = path.join(rootDir, '.proof-map', 'nodes', 'Q1', 'node.md');
   await fs.writeFile(
     q1MdPath,
     [

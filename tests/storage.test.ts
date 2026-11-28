@@ -6,6 +6,7 @@ import test from 'node:test';
 import { buildProofGraph, isAttemptNode, isClaimNode, isFactNode } from '../src/domain/index-graph.js';
 import {
   type AttemptNode,
+  DEFAULT_NODES_DIR,
   type ExperimentNode,
   type FactNode,
   type GoalNode,
@@ -23,7 +24,7 @@ import {
   parseRelWorkspacePath,
   parseSectionSlug,
 } from '../src/domain/types.js';
-import { parseNodeMarkdown, serializeNodeMarkdown } from '../src/storage/codec.js';
+import { parseConfigYaml, parseNodeMarkdown, serializeNodeMarkdown } from '../src/storage/codec.js';
 import {
   WorkspaceStore,
   discoverWorkspaceRoot,
@@ -382,7 +383,7 @@ test('compareNodeId is a deterministic strict total order and canonicalEquivOwne
 
   const g = buildProofGraph({
     rootDir: '/tmp/fake',
-    config: { name: 'order', nodesDir: 'nodes' },
+    config: { name: 'order', nodesDir: DEFAULT_NODES_DIR },
     nodes: [
       {
         kind: 'lemma',
@@ -427,7 +428,7 @@ test('concurrent allocateNodeDir produces L1..L10 with zero collisions and rejec
   const ids = results.map((r) => r.id).sort(compareNodeId);
   assert.deepEqual(ids, ['L1', 'L2', 'L3', 'L4', 'L5', 'L6', 'L7', 'L8', 'L9', 'L10']);
 
-  const diskDirs = (await fs.readdir(path.join(rootDir, 'nodes'))).sort(compareNodeId);
+  const diskDirs = (await fs.readdir(path.join(rootDir, '.proof-map', 'nodes'))).sort(compareNodeId);
   assert.deepEqual(diskDirs, ids);
 
   await assert.rejects(
@@ -462,7 +463,7 @@ test('WorkspaceStore.transact rolls back newly allocated dirs and leaves existin
     },
   });
 
-  const l1MdPath = path.join(rootDir, 'nodes', l1Id, 'node.md');
+  const l1MdPath = path.join(rootDir, '.proof-map', 'nodes', l1Id, 'node.md');
   const beforeBytes = await fs.readFile(l1MdPath, 'utf8');
   let allocatedNewDir = '';
 
@@ -553,14 +554,14 @@ test('discovers workspace root upward from nested node subdirectory and via -C o
   assert.equal(secondInit.created, false);
   assert.equal(secondInit.config.name, 'discovery-demo');
 
-  const nestedDir = path.join(rootDir, 'nodes', 'L2', 'scripts');
+  const nestedDir = path.join(rootDir, '.proof-map', 'nodes', 'L2', 'scripts');
   await fs.mkdir(nestedDir, { recursive: true });
 
   const discoveredUpward = await discoverWorkspaceRoot({ startDir: nestedDir });
   assert.equal(discoveredUpward, rootDir);
 
   const discoveredOverride = await discoverWorkspaceRoot({
-    cwdOverride: path.join(rootDir, 'nodes', 'L2'),
+    cwdOverride: path.join(rootDir, '.proof-map', 'nodes', 'L2'),
     startDir: os.tmpdir(),
   });
   assert.equal(discoveredOverride, rootDir);
@@ -670,9 +671,9 @@ test('WorkspaceStore.transact serializes concurrent writes, supports deletes, an
     }),
   });
 
-  await assert.rejects(() => fs.stat(path.join(rootDir, 'nodes', targetToDelete)));
+  await assert.rejects(() => fs.stat(path.join(rootDir, '.proof-map', 'nodes', targetToDelete)));
 
-  const crlfDir = path.join(rootDir, 'nodes', 'G1');
+  const crlfDir = path.join(rootDir, '.proof-map', 'nodes', 'G1');
   await fs.mkdir(crlfDir, { recursive: true });
   await fs.writeFile(
     path.join(crlfDir, 'node.md'),
@@ -688,4 +689,65 @@ test('WorkspaceStore.transact serializes concurrent writes, supports deletes, an
   assert.equal(g1.sections.length, 1);
   assert.equal(g1.sections[0]?.slug, 'notes');
   assert.equal(g1.sections[0]?.body, 'Windows line endings.');
+});
+
+test('uses .proof-map/nodes by default and preserves custom nodes_dir: nodes workspaces', async (t) => {
+  assert.equal(parseConfigYaml('name: omitted-nodes-dir\n').nodesDir, '.proof-map/nodes');
+
+  const defaultRoot = await makeTempDir(t);
+  const initDefault = await initWorkspaceDir({ rootDir: defaultRoot, name: 'default-layout' });
+  assert.equal(initDefault.config.nodesDir, '.proof-map/nodes');
+  assert.equal((await fs.stat(path.join(defaultRoot, '.proof-map', 'nodes'))).isDirectory(), true);
+
+  const rootDir = await makeTempDir(t);
+  await fs.mkdir(path.join(rootDir, '.proof-map'), { recursive: true });
+  await fs.writeFile(
+    path.join(rootDir, '.proof-map', 'config.yaml'),
+    'name: legacy-nodes\nnodes_dir: nodes\n',
+    'utf8',
+  );
+  await fs.mkdir(path.join(rootDir, 'nodes', 'G1'), { recursive: true });
+  await fs.writeFile(
+    path.join(rootDir, 'nodes', 'G1', 'node.md'),
+    '---\nid: G1\nkind: goal\nstatement: Legacy goal\nstatus: open\n---\n',
+    'utf8',
+  );
+
+  const store = new WorkspaceStore({ rootDir });
+  const initial = await store.loadGraph();
+  assert.equal(initial.graph.config.nodesDir, 'nodes');
+  assert.equal(initial.graph.nodes.has(parseGoalId('G1')), true);
+
+  const allocated = await store.allocateNodeDir({ kind: 'lemma' });
+  assert.equal(allocated.id, 'L1');
+  assert.equal(allocated.dir, path.join(rootDir, 'nodes', 'L1'));
+
+  const { result: l2Id } = await store.transact({
+    validate: () => [],
+    run: async (ctx) => {
+      const { id } = await ctx.allocateId({ kind: 'lemma' });
+      const node: LemmaNode = {
+        kind: 'lemma',
+        id,
+        statement: parseNonEmptyString('Transacted lemma in custom nodes_dir'),
+        direct: { status: 'open' },
+        body: '',
+        sections: [],
+        facts: [],
+        informedBy: [],
+        evidence: [],
+        specializes: [],
+        ownedEquiv: [],
+      };
+      return { patches: [{ node }], result: id };
+    },
+  });
+
+  assert.equal(l2Id, 'L2');
+  assert.equal((await fs.stat(path.join(rootDir, 'nodes', 'L2', 'node.md'))).isFile(), true);
+  await assert.rejects(() => fs.stat(path.join(rootDir, '.proof-map', 'nodes')));
+
+  const reloaded = await store.loadGraph();
+  assert.equal(reloaded.graph.nodes.size, 2);
+  assert.equal(reloaded.graph.nodes.get(parseLemmaId('L2'))?.statement, 'Transacted lemma in custom nodes_dir');
 });

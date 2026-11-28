@@ -162,7 +162,7 @@ test('1. nonlinear stability E2E workflow: init, fact sections, attempts, specia
   );
   assert.equal(a3Res.code, 0, a3Res.stderr);
 
-  const l2Dir = path.join(rootDir, 'nodes', 'L2');
+  const l2Dir = path.join(rootDir, '.proof-map', 'nodes', 'L2');
   await fs.writeFile(path.join(l2Dir, 'check_coercivity.py'), 'print("grid sweep ok")\n', 'utf8');
   await fs.writeFile(path.join(l2Dir, 'scratch.txt'), 'temp notes\n', 'utf8');
   const evRes = await runCliSubprocess(
@@ -268,7 +268,7 @@ test('2. contracted equiv circular reduction exits non-zero with reduces-to-cycl
   await runCliSubprocess(['G1/equiv', 'add', '--new', 'Q1:Equivalent dual Q1.', '--bridge', 'open'], { cwd: rootDir });
   await runCliSubprocess(['G1/attempts', 'add', 'Reduce G1 to L1', '--new', 'L1:Helper lemma L1.'], { cwd: rootDir });
 
-  const nodesBefore = (await fs.readdir(path.join(rootDir, 'nodes'))).sort();
+  const nodesBefore = (await fs.readdir(path.join(rootDir, '.proof-map', 'nodes'))).sort();
 
   const cycleRes = await runCliSubprocess(
     ['L1/attempts', 'add', 'Circular proof via Q1', '--needs', 'Q1', '--new', 'L99:Should roll back.'],
@@ -278,7 +278,7 @@ test('2. contracted equiv circular reduction exits non-zero with reduces-to-cycl
   assert.match(cycleRes.stderr, /ERROR \[E_INVARIANT_VIOLATION\]/);
   assert.match(cycleRes.stderr, /reduces-to-cycle/);
 
-  const nodesAfter = (await fs.readdir(path.join(rootDir, 'nodes'))).sort();
+  const nodesAfter = (await fs.readdir(path.join(rootDir, '.proof-map', 'nodes'))).sort();
   assert.deepEqual(nodesAfter, nodesBefore, 'failed transaction must leave zero stray node dirs');
 });
 

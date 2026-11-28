@@ -1,6 +1,7 @@
 import yaml from 'yaml';
 import { z } from 'zod';
 import {
+  DEFAULT_NODES_DIR,
   type DirectState,
   EVIDENCE_KINDS,
   EPISTEMIC_STATUSES,
@@ -404,7 +405,7 @@ export function parseConfigYaml(raw: string): WorkspaceConfig {
   const nodesDir =
     result.data.nodes_dir !== undefined
       ? parseRelWorkspacePath(result.data.nodes_dir)
-      : 'nodes';
+      : DEFAULT_NODES_DIR;
 
   if (result.data.root_goal !== undefined) {
     return {

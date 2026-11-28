@@ -22,12 +22,12 @@ Run the CLI directly with `node dist/src/cli/main.js` or link it with `npm link`
 .proof-map/
   config.yaml
   generated/index.html
-nodes/
-  G1/node.md
-  F1/node.md
-  L2/
-    node.md
-    check.py
+  nodes/
+    G1/node.md
+    F1/node.md
+    L2/
+      node.md
+      check.py
 ```
 
 Each node directory holds `node.md` (YAML frontmatter and Markdown body) plus any scripts, plots, logs, or datasets for that node. Commands run from any subdirectory inside a workspace discover the root automatically.

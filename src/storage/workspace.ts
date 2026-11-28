@@ -6,6 +6,7 @@ import { z } from 'zod';
 import { buildProofGraph } from '../domain/index-graph.js';
 import {
   type CuratedEvidenceFile,
+  DEFAULT_NODES_DIR,
   type EvidenceEntry,
   type GraphInvariantError,
   NODE_KIND_PREFIX,
@@ -182,7 +183,7 @@ export async function initWorkspaceDir(args: {
 
   const config: WorkspaceConfig = {
     name,
-    nodesDir: 'nodes',
+    nodesDir: DEFAULT_NODES_DIR,
   };
 
   await fs.mkdir(path.join(rootDir, config.nodesDir), { recursive: true });
@@ -361,7 +362,7 @@ export class WorkspaceStore {
       const config = await this.readConfig();
       return path.join(this.rootDir, config.nodesDir);
     }
-    return path.join(this.rootDir, 'nodes');
+    return path.join(this.rootDir, DEFAULT_NODES_DIR);
   }
 
   async loadGraph(): Promise<{

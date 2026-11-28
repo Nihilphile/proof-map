@@ -5,7 +5,7 @@ description: Navigate, update, and verify a proof-map mathematical exploration w
 
 # Proof map workflow
 
-Each node lives at `nodes/<ID>/node.md`. Place scripts, plots, and data inside `nodes/<ID>/`.
+Each node lives at `.proof-map/nodes/<ID>/node.md`. Place scripts, plots, and data inside `.proof-map/nodes/<ID>/`.
 
 ## Cold start
 
@@ -21,7 +21,7 @@ Each node lives at `nodes/<ID>/node.md`. Place scripts, plots, and data inside `
   `proof-map <CLAIM>/attempts add "<strategy>" --needs L1 --new "New lemma"`
 - Add a specialization: `proof-map <CLAIM>/specializes add --new "<case>" --delta "<diff>" [--exact]`
 - Add an equivalence: `proof-map <CLAIM>/equiv add --new "<dual>" --bridge open`
-- Curate a file in `nodes/<ID>/`: `proof-map <ID>/evidence add check.py --kind script --summary "<note>"`
+- Curate a file in `.proof-map/nodes/<ID>/`: `proof-map <ID>/evidence add check.py --kind script --summary "<note>"`
 
 ## Resolve and propagate
 

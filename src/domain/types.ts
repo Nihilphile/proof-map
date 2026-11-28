@@ -370,6 +370,8 @@ export interface FactNode extends ProofNodeBase {
 
 export type ProofNode = ClaimNode | AttemptNode | ExperimentNode | FactNode;
 
+export const DEFAULT_NODES_DIR = '.proof-map/nodes';
+
 export interface WorkspaceConfig {
   readonly name: string;
   readonly rootGoal?: GoalId;

@@ -1,6 +1,7 @@
 import { isClaimNode } from '../domain/index-graph.js';
 import {
   CLAIM_KINDS,
+  DEFAULT_NODES_DIR,
   NODE_KINDS,
   type NodeId,
   type NodeKind,
@@ -120,7 +121,7 @@ const ROOT_ACTIONS: readonly RegistryActionDef<undefined>[] = [
   {
     name: 'add',
     usage: 'add <goal|lemma|fact|experiment> <statement>',
-    summary: 'Create a new node and its flat directory under nodes/<ID>/.',
+    summary: `Create a new node and its flat directory under ${DEFAULT_NODES_DIR}/<ID>/.`,
     flags: [
       { name: 'id', kind: 'string', valueHint: '<ID>', description: 'Preferred node ID' },
       { name: 'status', kind: 'string', valueHint: '<status>', description: 'Initial epistemic status' },
@@ -411,7 +412,7 @@ const SUBRESOURCE_TABLE: Readonly<Record<SubResourceName, SubResourceDef>> = {
       {
         name: 'list',
         usage: 'list',
-        summary: 'List curated evidence and untracked files in nodes/<ID>/.',
+        summary: `List curated evidence and untracked files in ${DEFAULT_NODES_DIR}/<ID>/.`,
         flags: [],
         run: (ctx, node) => runEvidenceList(ctx, node.id),
       },
