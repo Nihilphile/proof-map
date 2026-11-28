@@ -640,11 +640,18 @@ export function projectViewerGraph(args: {
 
   const nodes: ViewerNode[] = [];
   const edges: ViewerEdge[] = [];
+  const goalScopes: Record<string, readonly NodeId[]> = {};
+  let hasGoals = false;
 
   for (const id of sortedIds) {
     const node = graph.nodes.get(id);
     if (!node) continue;
     const state = requireEffectiveState(prop, id);
+
+    if (node.kind === 'goal') {
+      hasGoals = true;
+      goalScopes[node.id] = [...collectFocusedSubgraph(graph, node.id)].sort(compareNodeId);
+    }
 
     nodes.push({
       id: node.id,
@@ -737,5 +744,6 @@ export function projectViewerGraph(args: {
     nodes,
     edges,
     conflicts: prop.conflicts,
+    ...(hasGoals ? { goalScopes } : {}),
   };
 }

@@ -49,6 +49,17 @@ html, body { margin: 0; height: 100%; background: var(--bg); color: var(--text);
 .filter-sep { width: 1px; height: 18px; background: var(--border); margin: 0 6px; }
 .chip { padding: 2px 8px; border-radius: 999px; border: 1px solid var(--border); background: transparent; color: var(--text-muted); font-size: 11px; cursor: pointer; transition: background 0.12s, color 0.12s, border-color 0.12s; }
 .chip.is-active { background: var(--accent); color: #fff; border-color: var(--accent); }
+.goal-switcher-label { font-size: 11px; font-weight: 600; color: var(--text-muted); margin-right: 2px; }
+.goal-chip { display: inline-flex; align-items: center; gap: 5px; font-weight: 600; }
+.goal-dot { width: 7px; height: 7px; border-radius: 50%; flex-shrink: 0; background: currentColor; }
+.goal-dot.status-open { background: #94a3b8; }
+.goal-dot.status-active { background: #60a5fa; }
+.goal-dot.status-conditional { background: #fbbf24; }
+.goal-dot.status-superseded { background: #c084fc; }
+.goal-dot.status-proved { background: #34d399; }
+.goal-dot.status-refuted { background: #f87171; }
+.goal-dot.status-abandoned { background: #64748b; }
+.goal-chip.is-active .goal-dot { box-shadow: 0 0 0 1.5px rgba(255, 255, 255, 0.75); }
 .conflict-banner { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding: 7px 14px; background: rgba(239, 68, 68, 0.16); border-bottom: 1px solid rgba(239, 68, 68, 0.55); color: #fca5a5; font-size: 12px; z-index: 18; }
 :root[data-theme="light"] .conflict-banner { color: #991b1b; background: #fee2e2; }
 .conflict-jump { padding: 2px 7px; border-radius: 4px; border: 1px solid rgba(239, 68, 68, 0.6); background: rgba(239, 68, 68, 0.18); color: inherit; cursor: pointer; font-weight: 600; font-size: 11px; }
@@ -59,6 +70,7 @@ html, body { margin: 0; height: 100%; background: var(--bg); color: var(--text);
 .nodes-layer { position: absolute; top: 0; left: 0; }
 .isolated-group rect { fill: rgba(148, 163, 184, 0.06); stroke: var(--border); stroke-dasharray: 6 4; rx: 10; }
 .isolated-group text { fill: var(--text-muted); font-size: 12px; font-weight: 600; }
+.isolated-group.is-filtered-out { display: none; }
 .edge { transition: opacity 0.16s ease; }
 .edge-path { fill: none; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
 .edge-label { font-size: 10px; font-weight: 600; text-anchor: middle; dominant-baseline: central; paint-order: stroke; stroke: var(--bg-canvas); stroke-width: 4px; fill: var(--text-muted); }
@@ -167,9 +179,16 @@ export const VIEWER_CLIENT_JS = `(() => {
     if (id) cardEls.set(id, el);
   }
   const edgeEls = [...document.querySelectorAll('.edge')];
+  const isolatedGroupEl = document.querySelector('.isolated-group');
+  const goalScopeBtns = [...document.querySelectorAll('[data-goal-scope]')];
+  const goalScopeSets = new Map();
+  for (const [goalId, ids] of Object.entries(payload.goalScopes || {})) {
+    if (Array.isArray(ids)) goalScopeSets.set(goalId, new Set(ids));
+  }
 
   let tx = 24, ty = 24, scale = 1;
   let selectedId = null;
+  let activeGoalId = null;
   const activeKinds = new Set();
   const activeStatuses = new Set();
   let query = '';
@@ -194,6 +213,59 @@ export const VIEWER_CLIENT_JS = `(() => {
     applyTransform();
   };
 
+  const fitToNodes = (visibleIds) => {
+    const rect = stage.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) {
+      tx = 24; ty = 24; scale = 1; applyTransform(); return;
+    }
+    let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+    let count = 0;
+    for (const id of visibleIds) {
+      const n = nodeById.get(id);
+      if (!n) continue;
+      if (n.x < minX) minX = n.x;
+      if (n.y < minY) minY = n.y;
+      if (n.x + n.width > maxX) maxX = n.x + n.width;
+      if (n.y + n.height > maxY) maxY = n.y + n.height;
+      count += 1;
+    }
+    if (count === 0) {
+      fitView();
+      return;
+    }
+    const boxPad = 24;
+    const bw = Math.max(1, (maxX - minX) + boxPad * 2);
+    const bh = Math.max(1, (maxY - minY) + boxPad * 2);
+    const stagePad = 32;
+    const availW = Math.max(120, rect.width - stagePad * 2);
+    const availH = Math.max(120, rect.height - stagePad * 2);
+    scale = Math.max(0.18, Math.min(1.15, Math.min(availW / bw, availH / bh)));
+    const cx = (minX + maxX) / 2;
+    const cy = (minY + maxY) / 2;
+    tx = Math.round(rect.width / 2 - cx * scale);
+    ty = Math.round(rect.height / 2 - cy * scale);
+    applyTransform();
+  };
+
+  const fitCurrentView = () => {
+    if (activeGoalId === null) {
+      fitView();
+      return;
+    }
+    const visibleIds = [];
+    for (const n of payload.nodes || []) {
+      const el = cardEls.get(n.id);
+      if (el && !el.classList.contains('is-filtered-out')) {
+        visibleIds.push(n.id);
+      }
+    }
+    if (visibleIds.length > 0) {
+      fitToNodes(visibleIds);
+    } else {
+      fitToNodes(goalScopeSets.get(activeGoalId) || []);
+    }
+  };
+
   const centerOnNode = (id) => {
     const n = nodeById.get(id);
     if (!n) return;
@@ -205,22 +277,50 @@ export const VIEWER_CLIENT_JS = `(() => {
     applyTransform();
   };
 
+  const clearFocus = () => {
+    selectedId = null;
+    for (const el of cardEls.values()) {
+      el.classList.remove('is-selected', 'is-focused', 'is-dimmed');
+    }
+    for (const el of edgeEls) {
+      el.classList.remove('is-focused', 'is-dimmed');
+    }
+    drawer.classList.remove('is-open');
+    drawer.setAttribute('aria-hidden', 'true');
+  };
+
   const applyFilters = () => {
+    const scopeSet = activeGoalId !== null ? (goalScopeSets.get(activeGoalId) || new Set()) : null;
     const hiddenNodes = new Set();
+    const visibleIds = [];
+    let anyIsolatedVisible = false;
     for (const n of payload.nodes || []) {
+      const goalOk = scopeSet === null || scopeSet.has(n.id);
       const kindOk = activeKinds.size === 0 || activeKinds.has(n.kind);
       const statusOk = activeStatuses.size === 0 || activeStatuses.has(n.effectiveStatus);
       const searchOk = query.length === 0 || n.searchText.includes(query);
-      const visible = kindOk && statusOk && searchOk;
+      const visible = goalOk && kindOk && statusOk && searchOk;
       const el = cardEls.get(n.id);
       if (el) el.classList.toggle('is-filtered-out', !visible);
-      if (!visible) hiddenNodes.add(n.id);
+      if (!visible) {
+        hiddenNodes.add(n.id);
+      } else {
+        visibleIds.push(n.id);
+        if (n.isolated) anyIsolatedVisible = true;
+      }
     }
     for (const el of edgeEls) {
       const src = el.getAttribute('data-source') || '';
       const tgt = el.getAttribute('data-target') || '';
       el.classList.toggle('is-filtered-out', hiddenNodes.has(src) || hiddenNodes.has(tgt));
     }
+    if (isolatedGroupEl) {
+      isolatedGroupEl.classList.toggle('is-filtered-out', !anyIsolatedVisible);
+    }
+    if (selectedId !== null && hiddenNodes.has(selectedId)) {
+      clearFocus();
+    }
+    return visibleIds;
   };
 
   const renderDrawer = (n) => {
@@ -330,18 +430,6 @@ export const VIEWER_CLIENT_JS = `(() => {
     if (shouldCenter) centerOnNode(id);
   };
 
-  const clearFocus = () => {
-    selectedId = null;
-    for (const el of cardEls.values()) {
-      el.classList.remove('is-selected', 'is-focused', 'is-dimmed');
-    }
-    for (const el of edgeEls) {
-      el.classList.remove('is-focused', 'is-dimmed');
-    }
-    drawer.classList.remove('is-open');
-    drawer.setAttribute('aria-hidden', 'true');
-  };
-
   for (const [id, el] of cardEls.entries()) {
     el.addEventListener('click', (e) => { e.stopPropagation(); selectNode(id, false); });
     el.addEventListener('keydown', (e) => {
@@ -395,6 +483,34 @@ export const VIEWER_CLIENT_JS = `(() => {
     if (e.key === 'Escape' && selectedId !== null) clearFocus();
   });
 
+  const updateGoalButtons = () => {
+    for (const btn of goalScopeBtns) {
+      const scope = btn.getAttribute('data-goal-scope');
+      const active = activeGoalId === null ? scope === 'all' : scope === activeGoalId;
+      btn.classList.toggle('is-active', active);
+      btn.setAttribute('aria-pressed', active ? 'true' : 'false');
+    }
+  };
+
+  for (const btn of goalScopeBtns) {
+    btn.addEventListener('click', () => {
+      const scope = btn.getAttribute('data-goal-scope');
+      if (!scope) return;
+      if (scope === 'all' || scope === activeGoalId) {
+        activeGoalId = null;
+      } else {
+        activeGoalId = scope;
+      }
+      updateGoalButtons();
+      const visibleIds = applyFilters();
+      if (activeGoalId === null) {
+        fitView();
+      } else {
+        fitToNodes(visibleIds);
+      }
+    });
+  }
+
   for (const chip of document.querySelectorAll('[data-filter-kind]')) {
     chip.addEventListener('click', () => {
       const k = chip.getAttribute('data-filter-kind');
@@ -422,12 +538,16 @@ export const VIEWER_CLIENT_JS = `(() => {
   }
 
   const fitBtn = document.getElementById('pm-fit');
-  if (fitBtn) fitBtn.addEventListener('click', fitView);
+  if (fitBtn) fitBtn.addEventListener('click', fitCurrentView);
   const resetBtn = document.getElementById('pm-reset');
   if (resetBtn) resetBtn.addEventListener('click', () => {
+    activeGoalId = null;
     activeKinds.clear(); activeStatuses.clear(); query = '';
     if (searchInput) searchInput.value = '';
-    for (const c of document.querySelectorAll('.chip.is-active')) c.classList.remove('is-active');
+    for (const c of document.querySelectorAll('[data-filter-kind].is-active, [data-filter-status].is-active')) {
+      c.classList.remove('is-active');
+    }
+    updateGoalButtons();
     applyFilters(); clearFocus(); fitView();
   });
   const closeBtn = document.getElementById('pm-drawer-close');

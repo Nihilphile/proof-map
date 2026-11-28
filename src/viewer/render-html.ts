@@ -19,6 +19,7 @@ import {
   type ViewerEdgeKind,
   type ViewerGraph,
   type ViewerNode,
+  compareNodeId,
 } from '../domain/types.js';
 import { VIEWER_CLIENT_JS, VIEWER_CSS } from './client-assets.js';
 import { type LayoutDirection, type LayoutEdge, type LayoutPoint, layoutViewerGraph } from './layout.js';
@@ -122,6 +123,141 @@ interface ViewerPayload {
   readonly nodes: readonly EmbeddedNode[];
   readonly edges: readonly ViewerEdge[];
   readonly conflicts: readonly EpistemicConflict[];
+  readonly goalScopes: Readonly<Record<string, readonly NodeId[]>>;
+}
+
+function appendToAdjacency(map: Map<NodeId, NodeId[]>, key: NodeId, value: NodeId): void {
+  const existing = map.get(key);
+  if (existing !== undefined) {
+    existing.push(value);
+  } else {
+    map.set(key, [value]);
+  }
+}
+
+function deriveGoalScopesFallback(graph: ViewerGraph): Readonly<Record<string, readonly NodeId[]>> {
+  const goalNodes = graph.nodes
+    .filter((node) => node.kind === 'goal')
+    .sort((a, b) => compareNodeId(a.id, b.id));
+  if (goalNodes.length === 0) {
+    return {};
+  }
+
+  const nodeById = new Map<NodeId, ViewerNode>(graph.nodes.map((node) => [node.id, node]));
+  const attemptsByClaim = new Map<NodeId, NodeId[]>();
+  const needsByAttempt = new Map<NodeId, NodeId[]>();
+  const specializesIn = new Map<NodeId, NodeId[]>();
+  const equivNeighbors = new Map<NodeId, NodeId[]>();
+  const factsByNode = new Map<NodeId, NodeId[]>();
+  const informedByNode = new Map<NodeId, NodeId[]>();
+
+  for (const edge of graph.edges) {
+    switch (edge.kind) {
+      case 'attempts':
+        appendToAdjacency(attemptsByClaim, edge.target, edge.source);
+        break;
+      case 'needs':
+        appendToAdjacency(needsByAttempt, edge.source, edge.target);
+        break;
+      case 'specializes':
+        appendToAdjacency(specializesIn, edge.target, edge.source);
+        break;
+      case 'equiv':
+        appendToAdjacency(equivNeighbors, edge.source, edge.target);
+        appendToAdjacency(equivNeighbors, edge.target, edge.source);
+        if (edge.label !== undefined && edge.label.startsWith('bridge: ')) {
+          const bridgeRaw = edge.label.slice('bridge: '.length).trim();
+          const bridgeNode = graph.nodes.find((n) => n.id === bridgeRaw);
+          if (bridgeNode !== undefined) {
+            appendToAdjacency(equivNeighbors, edge.source, bridgeNode.id);
+            appendToAdjacency(equivNeighbors, edge.target, bridgeNode.id);
+          }
+        }
+        break;
+      case 'uses-fact':
+        appendToAdjacency(factsByNode, edge.source, edge.target);
+        break;
+      case 'informed-by':
+        appendToAdjacency(informedByNode, edge.source, edge.target);
+        break;
+      default: {
+        const _exhaustive: never = edge.kind;
+        void _exhaustive;
+      }
+    }
+  }
+
+  const scopes: Record<string, readonly NodeId[]> = {};
+  for (const goal of goalNodes) {
+    const included = new Set<NodeId>();
+    const expanded = new Set<NodeId>();
+    const queue: NodeId[] = [];
+
+    const includeOnly = (id: NodeId): void => {
+      if (nodeById.has(id)) {
+        included.add(id);
+      }
+    };
+    const enqueue = (id: NodeId): void => {
+      if (!nodeById.has(id)) return;
+      included.add(id);
+      if (!expanded.has(id)) {
+        expanded.add(id);
+        queue.push(id);
+      }
+    };
+
+    enqueue(goal.id);
+    for (let head = 0; head < queue.length; head += 1) {
+      const currId = queue[head];
+      if (currId === undefined) break;
+      const node = nodeById.get(currId);
+      if (node === undefined) continue;
+
+      for (const factId of factsByNode.get(currId) ?? []) {
+        includeOnly(factId);
+      }
+      for (const srcId of informedByNode.get(currId) ?? []) {
+        includeOnly(srcId);
+      }
+
+      if (node.kind === 'goal' || node.kind === 'lemma') {
+        for (const attemptId of attemptsByClaim.get(currId) ?? []) {
+          enqueue(attemptId);
+        }
+        for (const childId of specializesIn.get(currId) ?? []) {
+          enqueue(childId);
+        }
+        for (const peerId of equivNeighbors.get(currId) ?? []) {
+          enqueue(peerId);
+        }
+      } else if (node.kind === 'attempt') {
+        for (const needId of needsByAttempt.get(currId) ?? []) {
+          enqueue(needId);
+        }
+      }
+    }
+
+    scopes[goal.id] = [...included].sort(compareNodeId);
+  }
+
+  return scopes;
+}
+
+function renderGoalSwitcher(nodes: readonly ViewerNode[]): string {
+  const goalNodes = nodes
+    .filter((node) => node.kind === 'goal')
+    .sort((a, b) => compareNodeId(a.id, b.id));
+  if (goalNodes.length === 0) {
+    return '';
+  }
+  const goalButtons = goalNodes
+    .map(
+      (goal) =>
+        `<button class="chip goal-chip" type="button" data-goal-scope="${escapeHtml(goal.id)}" title="${escapeHtml(goal.statement)}" aria-pressed="false"><span class="goal-dot status-${goal.effectiveStatus}" aria-hidden="true"></span>${escapeHtml(goal.id)}</button>`,
+    )
+    .join('');
+  return `<div class="filter-group" id="pm-goal-switcher" role="group" aria-label="Goal scope"><span class="goal-switcher-label">Goal</span><button class="chip goal-chip is-active" type="button" data-goal-scope="all" aria-pressed="true">All</button>${goalButtons}</div>`;
 }
 
 function formatPropagationOrigin(origin: PropagationOrigin): string {
@@ -400,6 +536,8 @@ export async function renderOfflineViewerHtml(args: RenderOfflineViewerOptions):
       ? nodes.map((n) => renderNodeCard(n, conflictIds.has(n.id))).join('')
       : '<div class="empty-state">No proof nodes in this workspace yet.</div>';
 
+  const goalScopes = args.graph.goalScopes ?? deriveGoalScopesFallback(args.graph);
+
   const payload: ViewerPayload = {
     workspaceName: args.graph.workspaceName,
     ...(args.graph.rootGoal !== undefined ? { rootGoal: args.graph.rootGoal } : {}),
@@ -409,6 +547,7 @@ export async function renderOfflineViewerHtml(args: RenderOfflineViewerOptions):
     nodes,
     edges: args.graph.edges,
     conflicts: args.graph.conflicts,
+    goalScopes,
   };
 
   const kindChips = NODE_KINDS.map((k) => `<button class="chip" data-filter-kind="${k}">${k}</button>`).join('');
@@ -419,6 +558,7 @@ export async function renderOfflineViewerHtml(args: RenderOfflineViewerOptions):
     args.graph.rootGoal !== undefined
       ? `<button class="meta-pill" data-jump-node="${escapeHtml(args.graph.rootGoal)}">root: ${escapeHtml(args.graph.rootGoal)}</button>`
       : '';
+  const goalSwitcherHtml = renderGoalSwitcher(args.graph.nodes);
 
   return [
     '<!DOCTYPE html>',
@@ -432,7 +572,7 @@ export async function renderOfflineViewerHtml(args: RenderOfflineViewerOptions):
     '</head>',
     '<body>',
     '<div class="app">',
-    `<header class="topbar"><div class="brand"><span>${escapeHtml(args.graph.workspaceName)}</span><span class="meta-pill">${nodes.length} nodes · ${args.graph.edges.length} edges</span>${rootGoalPill}</div><input id="pm-search" class="search-input" type="search" placeholder="Search id, statement, notes..." aria-label="Search nodes"><button id="pm-fit" class="btn" type="button">Fit</button><button id="pm-reset" class="btn" type="button">Reset</button><button id="pm-legend-toggle" class="btn" type="button">Legend</button><button id="pm-theme-toggle" class="btn" type="button">Theme</button></header>`,
+    `<header class="topbar"><div class="brand"><span>${escapeHtml(args.graph.workspaceName)}</span><span class="meta-pill">${nodes.length} nodes · ${args.graph.edges.length} edges</span>${rootGoalPill}</div>${goalSwitcherHtml}<input id="pm-search" class="search-input" type="search" placeholder="Search id, statement, notes..." aria-label="Search nodes"><button id="pm-fit" class="btn" type="button">Fit</button><button id="pm-reset" class="btn" type="button">Reset</button><button id="pm-legend-toggle" class="btn" type="button">Legend</button><button id="pm-theme-toggle" class="btn" type="button">Theme</button></header>`,
     `<div class="filterbar"><div class="filter-group">${kindChips}</div><div class="filter-sep"></div><div class="filter-group">${statusChips}</div></div>`,
     renderConflictBanner(args.graph.conflicts),
     '<main class="stage" id="pm-stage">',

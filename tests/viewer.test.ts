@@ -343,6 +343,96 @@ test('renderOfflineViewerHtml produces self-contained offline HTML with all 6 ed
   assert.doesNotThrow(() => new vm.Script(clientScriptMatch[1] ?? ''), 'client JS must parse without syntax errors');
 });
 
+test('renderOfflineViewerHtml renders goal switcher, embeds fallback and explicit goalScopes, and omits switcher without goals', async () => {
+  const graph = makeRichViewerGraph();
+  const html = await renderOfflineViewerHtml({ graph });
+
+  assert.match(html, /id="pm-goal-switcher"/);
+  assert.match(html, /data-goal-scope="all"/);
+  assert.match(html, /data-goal-scope="G1"/);
+  assert.match(html, /class="goal-dot status-conditional"/);
+  assert.ok(
+    html.includes(`title="${graph.nodes[0]?.statement ?? ''}"`),
+    'goal button should include plain statement text in title tooltip',
+  );
+
+  const dataMatch = /<script id="proof-map-data" type="application\/json">([\s\S]*?)<\/script>/.exec(html);
+  assert.ok(dataMatch?.[1] !== undefined, 'embedded JSON script block must exist');
+  const parsed: unknown = JSON.parse(dataMatch[1]);
+  assert.ok(
+    typeof parsed === 'object' &&
+      parsed !== null &&
+      'goalScopes' in parsed &&
+      typeof parsed.goalScopes === 'object' &&
+      parsed.goalScopes !== null,
+    'payload must embed goalScopes',
+  );
+  assert.deepEqual(parsed.goalScopes, {
+    G1: ['A1', 'E1', 'F1', 'G1', 'L1', 'L2'],
+  });
+
+  const clientScriptMatch = /<script>([\s\S]*?)<\/script>\s*<\/body>/.exec(html);
+  assert.ok(clientScriptMatch?.[1] !== undefined, 'inline client script must exist');
+  assert.doesNotThrow(() => new vm.Script(clientScriptMatch[1] ?? ''), 'client JS must parse without syntax errors');
+
+  const g2 = parseGoalId('G2');
+  const multiGoalGraph: ViewerGraph = {
+    ...graph,
+    nodes: [
+      ...graph.nodes,
+      {
+        id: g2,
+        kind: 'goal',
+        statement: 'Second target goal.',
+        directStatus: 'proved',
+        effectiveStatus: 'proved',
+        outcome: 'Direct proof.',
+        origin: { kind: 'direct' },
+        blockingNeeds: [],
+        bodyMarkdown: '',
+        sections: [],
+        files: { curated: [], untracked: [], hiddenCount: 0 },
+        workspaceRelDir: '.proof-map/nodes/G2',
+      },
+    ],
+    goalScopes: {
+      G1: [parseGoalId('G1'), parseAttemptId('A1'), parseLemmaId('L1')],
+      G2: [g2],
+    },
+  };
+  const multiHtml = await renderOfflineViewerHtml({ graph: multiGoalGraph });
+  assert.match(multiHtml, /data-goal-scope="all"/);
+  assert.match(multiHtml, /data-goal-scope="G1"/);
+  assert.match(multiHtml, /data-goal-scope="G2"/);
+  assert.match(multiHtml, /class="goal-dot status-proved"/);
+  const multiDataMatch = /<script id="proof-map-data" type="application\/json">([\s\S]*?)<\/script>/.exec(multiHtml);
+  assert.ok(multiDataMatch?.[1] !== undefined);
+  const multiParsed: unknown = JSON.parse(multiDataMatch[1]);
+  assert.ok(
+    typeof multiParsed === 'object' &&
+      multiParsed !== null &&
+      'goalScopes' in multiParsed &&
+      typeof multiParsed.goalScopes === 'object' &&
+      multiParsed.goalScopes !== null,
+  );
+  assert.deepEqual(multiParsed.goalScopes, {
+    G1: ['G1', 'A1', 'L1'],
+    G2: ['G2'],
+  });
+
+  const noGoalHtml = await renderOfflineViewerHtml({
+    graph: {
+      workspaceName: 'no-goals',
+      generatedAt: '2026-11-28T00:00:00.000Z',
+      nodes: graph.nodes.filter((n) => n.kind !== 'goal'),
+      edges: [],
+      conflicts: [],
+    },
+  });
+  assert.doesNotMatch(noGoalHtml, /id="pm-goal-switcher"/);
+  assert.doesNotMatch(noGoalHtml, /data-goal-scope=/);
+});
+
 test('writeOfflineViewerHtml writes .proof-map/generated/index.html atomically with accurate byte size', async (t) => {
   const rootDir = await makeTempDir(t);
   const graph = makeRichViewerGraph();

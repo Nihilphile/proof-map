@@ -876,3 +876,90 @@ test('8. editNode, removeNode reference guard, mutateEdge, mutateEvidence, disk 
   assert.equal(g1AfterReconcile.ownedEquiv.length, 1);
   assert.equal(g1AfterReconcile.ownedEquiv[0]?.peer, 'Q1');
 });
+
+test('9. projectViewerGraph populates goalScopes per goal with shared facts/lemmas and excludes other-goal nodes', async (t) => {
+  const { store } = await makeTempStore(t, 'multi-goal-scopes');
+
+  const patchYaml = [
+    'root_goal: G1',
+    'nodes:',
+    '  - id: F1',
+    '    kind: fact',
+    '    statement: Shared foundational inequality.',
+    '    status: proved',
+    '    outcome: Textbook bound.',
+    '  - id: L1',
+    '    kind: lemma',
+    '    statement: Shared intermediate lemma.',
+    '    facts: [F1]',
+    '  - id: G1',
+    '    kind: goal',
+    '    statement: First main theorem.',
+    '  - id: L2',
+    '    kind: lemma',
+    '    statement: Lemma used only by G1.',
+    '  - id: E1',
+    '    kind: experiment',
+    '    statement: Numerical check for G1 attempt.',
+    '    status: proved',
+    '    outcome: Verified numerically.',
+    '  - id: A1',
+    '    kind: attempt',
+    '    statement: Prove G1 from shared L1 and G1-only L2.',
+    '    target: G1',
+    '    needs: [L1, L2]',
+    '    informed_by: [E1]',
+    '  - id: G2',
+    '    kind: goal',
+    '    statement: Second independent theorem.',
+    '  - id: L3',
+    '    kind: lemma',
+    '    statement: Lemma used only by G2.',
+    '  - id: A2',
+    '    kind: attempt',
+    '    statement: Prove G2 from shared L1 and G2-only L3.',
+    '    target: G2',
+    '    needs: [L1, L3]',
+    '  - id: L9',
+    '    kind: lemma',
+    '    statement: Unrelated detached lemma.',
+  ].join('\n');
+
+  await applyBatchPatch({ store, patchYaml });
+  const { graph, filesByNode } = await store.loadGraph();
+  const prop = propagateGraph(graph);
+  const viewer = projectViewerGraph({
+    graph,
+    prop,
+    filesByNode,
+    generatedAt: '2026-11-28T00:00:00.000Z',
+  });
+
+  assert.ok(viewer.goalScopes !== undefined, 'expected goalScopes when goals exist');
+  assert.deepEqual(Object.keys(viewer.goalScopes), ['G1', 'G2']);
+  assert.deepEqual(
+    viewer.goalScopes['G1'],
+    ['A1', 'E1', 'F1', 'G1', 'L1', 'L2'],
+    'G1 scope must include G1 proof cone + shared fact/lemma and exclude G2-only and detached nodes',
+  );
+  assert.deepEqual(
+    viewer.goalScopes['G2'],
+    ['A2', 'F1', 'G2', 'L1', 'L3'],
+    'G2 scope must include G2 proof cone + shared fact/lemma and exclude G1-only and detached nodes',
+  );
+
+  const { store: noGoalStore } = await makeTempStore(t, 'no-goal-scopes');
+  await createNode({
+    store: noGoalStore,
+    kind: 'lemma',
+    preferredId: 'L1',
+    statement: 'Standalone lemma without any goals.',
+  });
+  const { graph: noGoalGraph, filesByNode: noGoalFiles } = await noGoalStore.loadGraph();
+  const noGoalViewer = projectViewerGraph({
+    graph: noGoalGraph,
+    prop: propagateGraph(noGoalGraph),
+    filesByNode: noGoalFiles,
+  });
+  assert.equal(noGoalViewer.goalScopes, undefined);
+});

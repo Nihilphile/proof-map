@@ -614,4 +614,5 @@ export interface ViewerGraph {
   readonly nodes: readonly ViewerNode[];
   readonly edges: readonly ViewerEdge[];
   readonly conflicts: readonly EpistemicConflict[];
+  readonly goalScopes?: Readonly<Record<string, readonly NodeId[]>>;
 }
